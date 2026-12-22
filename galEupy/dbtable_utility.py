@@ -1,6 +1,6 @@
 import logging
 from .directory_utility import UploadDirectory, GALFileHandler
-from .general_utility import BaseCount
+from .general_utility import BaseCount, tsv_escape
 from .taxomony import OrganismName
 from .general_utility import get_date
 _logger = logging.getLogger("galEupy.dbtable_utility")
@@ -155,13 +155,14 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
         """
         subclass_view = "ExternalNASequence"
         sequence_type_id = 1
+        scaffold = tsv_escape(scaffold)
         gi_number = "GI:{}".format(scaffold)
 
         sequence_string = get_sequence_string(sequence)
         string1 = '{}\t{}\t{}\t{}\t{}\t{}'.format(na_sequence_id, self.org_version, subclass_view, sequence_type_id,
                                                   self.taxonomy_id, sequence_string)
 
-        string2 = '{}\t{}\t{}\t{}'.format(self.org_name, 'NULL', self.sequence_piece_ID,
+        string2 = '{}\t{}\t{}\t{}'.format(tsv_escape(self.org_name), 'NULL', self.sequence_piece_ID,
                                           self.sequencing_center_contact_ID)
         string3 = '{}\t{}\t{}\t{}'.format(self.present_day, scaffold, gi_number, scaffold)
         final_string = '{}\t{}\t{}\n'.format(string1, string2, string3)
@@ -174,6 +175,7 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
         sequence_type_id = 6
         sequence_string = get_sequence_string(gene_data.gene_sequence)
 
+        scaffold = tsv_escape(scaffold)
         gi_number = "GI:{}".format(scaffold)
         description = "Unknown"
 
@@ -181,7 +183,8 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
                                                   self.taxonomy_id, sequence_string)
         string2 = '{}\t{}\t{}\t{}'.format(description, source_na_sequence_id, self.sequence_piece_ID,
                                           self.sequencing_center_contact_ID)
-        string3 = '{}\t{}\t{}\t{}'.format(self.present_day, scaffold, gi_number, gene_data.gene_name)
+        string3 = '{}\t{}\t{}\t{}'.format(self.present_day, scaffold, gi_number,
+                                          tsv_escape(gene_data.gene_name))
 
         final_string = '{}\t{}\t{}\n'.format(string1, string2, string3)
         self.NaSequenceImp_fh.write(final_string)  # write to file
@@ -198,7 +201,8 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
         is_predicted = 0
         review_status_id = 0
 
-        string1 = '{}\t{}\t{}\t{}\t{}'.format(na_feature_id, na_sequence_id, sub_class_view, feature_type, name)
+        string1 = '{}\t{}\t{}\t{}\t{}'.format(na_feature_id, na_sequence_id, sub_class_view, feature_type,
+                                              tsv_escape(name))
 
         string2 = '{}\t{}\t{}\t{}\t{}\t{}'.format(parent_id, external_database_id, source_id, prediction_algorithm_id,
                                                   is_predicted, review_status_id)
@@ -216,7 +220,8 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
         is_predicted = 0
         review_status_id = 0
 
-        string1 = '{}\t{}\t{}\t{}\t{}'.format(na_feature_id, na_sequence_id, sub_class_view, feature_type, name)
+        string1 = '{}\t{}\t{}\t{}\t{}'.format(na_feature_id, na_sequence_id, sub_class_view, feature_type,
+                                              tsv_escape(name))
 
         string2 = '{}\t{}\t{}\t{}\t{}\t{}'.format(parent_id, external_database_id, source_id, prediction_algorithm_id,
                                                   is_predicted, review_status_id)
@@ -242,7 +247,7 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
         review_summary = None
         is_reference = 0
         review_status_id = 0
-        string1 = '{}\t{}\t{}\t{}\t{}\t{}\t{}\n'.format(gene_instance_id, na_feature_id, annotation, review_summary,
+        string1 = '{}\t{}\t{}\t{}\t{}\t{}\t{}\n'.format(gene_instance_id, na_feature_id, tsv_escape(annotation), review_summary,
                                                         is_reference, review_status_id, self.present_day)
         self.GeneInstance_fh.write(string1)
         return string1
@@ -250,8 +255,8 @@ class TableUtility(TableStatusID, OrganismName, DefaultVariables, GALFileHandler
     def protein(self, protein_id, name, description, gene_instance_id, protein_sequence):
         review_status_id = 0
         review_summary = None
-        string1 = '{}\t{}\t{}\t{}\t{}\t{}\t{}\n'.format(protein_id, name, description, review_status_id, review_summary,
-                                                        gene_instance_id, protein_sequence)
+        string1 = '{}\t{}\t{}\t{}\t{}\t{}\t{}\n'.format(protein_id, tsv_escape(name), tsv_escape(description), review_status_id,
+                                                        review_summary, gene_instance_id, tsv_escape(protein_sequence))
         self.Protein_fh.write(string1)
         return string1
 
@@ -260,7 +265,7 @@ def get_sequence_string(sequence):
     base = BaseCount(sequence)
     length = base.length()
     base_count = base.print_base_count()
-    sequence_string = '{}\t{}\t{}'.format(sequence, length, base_count)
+    sequence_string = '{}\t{}\t{}'.format(tsv_escape(sequence), length, base_count)
     return sequence_string
 
 
@@ -284,50 +289,24 @@ class UploadTableData(UploadDirectory):
                    'length', 'a_count', 't_count', 'g_count', 'c_count', 'other_count', 'description',
                    'source_na_sequence_ID', 'sequence_piece_ID', 'sequencing_center_contact_ID', 'modification_date',
                    'string1', 'string2', 'string3']
-        sql_1 = f"""LOAD DATA LOCAL INFILE '{self.NaSequenceImp}' 
-        INTO TABLE nasequenceimp 
-        FIELDS TERMINATED BY '\t' OPTIONALLY ENCLOSED BY '"' 
-        LINES TERMINATED BY '\n' 
-        ({', '.join(columns)});"""
-
-        _logger.debug(sql_1)
-        self.db.insert(sql_1)
+        self.db.load_file('nasequenceimp', self.NaSequenceImp, columns)
 
     def upload_na_featureimp(self):
         # For NAFeatureImp table
         columns = ["na_feature_ID", "na_sequence_ID", "subclass_view", "feature_type", "name", "parent_ID",
                    "external_database_id", "source_id", "prediction_algorithm_id", "is_predicted", "review_status_id"]
-
-        # sql_2 = f"""LOAD DATA LOCAL INFILE '{self.NaFeatureImp}' INTO TABLE nafeatureimp FIELDS TERMINATED BY '\t'
-        #            OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n';"""
-
-        sql_2 = f""" LOAD DATA LOCAL INFILE '{self.NaFeatureImp}'
-        INTO TABLE nafeatureimp
-        FIELDS TERMINATED BY '\t' OPTIONALLY ENCLOSED BY '"'
-        LINES TERMINATED BY '\n' ({', '.join(columns)});"""
-
-        _logger.debug(sql_2)
-        self.db.insert(sql_2)
+        self.db.load_file('nafeatureimp', self.NaFeatureImp, columns)
 
     def upload_nalocation(self):
         # For NALocation table
-        sql_3 = f"""LOAD DATA LOCAL INFILE '{self.NaLocation}' INTO TABLE nalocation FIELDS TERMINATED BY '\t' 
-                    OPTIONALLY ENCLOSED BY '"' LINES TERMINATED BY '\n';"""
-        _logger.debug(sql_3)
-        self.db.insert(sql_3)
+        self.db.load_file('nalocation', self.NaLocation)
 
     def upload_geneinstance(self):
-        sql_4 = f"""LOAD DATA LOCAL INFILE '{self.GeneInstance}' INTO TABLE geneinstance 
-        FIELDS TERMINATED BY '\t' OPTIONALLY ENCLOSED BY '\"' LINES TERMINATED BY '\n';"""
-        _logger.debug(sql_4)
-        self.db.insert(sql_4)
+        self.db.load_file('geneinstance', self.GeneInstance)
 
     def protein(self):
         # For Protein Table
-        sql_5 = f"""LOAD DATA LOCAL INFILE '{self.Protein}' INTO TABLE protein FIELDS TERMINATED BY '\t' OPTIONALLY
-                     ENCLOSED BY '"' LINES TERMINATED BY '\n';"""
-        _logger.debug(sql_5)
-        self.db.insert(sql_5)
+        self.db.load_file('protein', self.Protein)
 
     # def protein_feature_data(self, upload_dir_names):
     #     pfam_upload_file = upload_dir_names.PFam

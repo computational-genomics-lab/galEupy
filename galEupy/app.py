@@ -29,7 +29,7 @@ class BaseApp(DatabaseConfig):
         """
         checks database connection
         """
-        db_status = check_db_connection(self.host, self.db_username, self.db_password, port=self.db_port)
+        db_status = check_db_connection(self.host, self.db_username, self.db_password, port=self.db_port, ssl_ca=self.ssl_ca)
 
         if db_status:
             _logger.debug("The database connection is fine")
@@ -53,15 +53,16 @@ class BaseApp(DatabaseConfig):
     def db_table_log(self):
 
         # db_name = DbNames(self.db_prefix)
-        db_conn = Database(self.host, self.db_username, self.db_password, self.db_name, 1, port=self.db_port)
+        db_conn = Database(self.host, self.db_username, self.db_password, self.db_name, 0, port=self.db_port,
+                           ssl_ca=self.ssl_ca)
         table_stat = TableStatusID(db_conn)
         table_stat.show_id_log()
         table_stat.get_protein_feature_table_status()
 
     def drop_databases(self):
-        query_response = query_yes_no("Would you like to delete the database?")
+        query_response = query_yes_no(f"Would you like to delete the database {self.db_name} on {self.host}?")
         if query_response:
-            db_obj = DatabaseCreate(self.host, self.db_username, self.db_password, port=self.db_port)
+            db_obj = DatabaseCreate(self.host, self.db_username, self.db_password, port=self.db_port, ssl_ca=self.ssl_ca)
             if db_obj.db_existence(self.db_name) is not None:
                 db_obj.drop_database(self.db_name)
             else:
@@ -78,13 +79,15 @@ class OrganismApp(BaseApp, OrganismConf):
 
     def remove_organism_record(self):
         # db_name = DbNames(self.db_prefix)
-        db_conn = Database(self.host, self.db_username, self.db_password, self.db_name, 1, port=self.db_port)
+        db_conn = Database(self.host, self.db_username, self.db_password, self.db_name, 0, port=self.db_port,
+                           ssl_ca=self.ssl_ca)
         organism_obj = DotsOrganism(db_conn, self.organism, self.version)
         organism_obj.remove_organism_record()
 
     def get_organism_record(self):
         # db_name = DbNames(self.db_prefix)
-        db_conn = Database(self.host, self.db_username, self.db_password, self.db_name, 1, port=self.db_port)
+        db_conn = Database(self.host, self.db_username, self.db_password, self.db_name, 0, port=self.db_port,
+                           ssl_ca=self.ssl_ca)
         organism_obj = DotsOrganism(db_conn, self.organism, self.version)
         organism_obj.get_organism_record()
 
@@ -108,7 +111,7 @@ class App(ConfigFileHandler):
     def check_db_status(self):
         _logger.debug("Check db connection: start")
         db_status = check_db_connection(self.db_config.host, self.db_config.db_username, self.db_config.db_password,
-                                        port=self.db_config.db_port)
+                                        port=self.db_config.db_port, ssl_ca=self.db_config.ssl_ca)
         _logger.debug("Check db connection: Complete")
         return db_status
 
@@ -118,7 +121,7 @@ class App(ConfigFileHandler):
             database_schema(self.db_config_file)
             _logger.debug("Uploading Schema: Completed")
         else:
-            _logger.info("Database Schema already exists")
+            sys.exit(1)
 
     def process_central_dogma_annotation(self):
         _logger.debug("Started processing central dogma data")
@@ -130,26 +133,31 @@ class App(ConfigFileHandler):
             _logger.error(f"""There is no entry with the entered organism name: Please check the organism name
             Entered organism name: {app1.org_config.organism}""")
             app1.taxon_entries()
+            return False
 
-        elif app1.organism_existence is False:
+        with app1.db_connection.upload_lock():
+            if app1.organism_existence:
+                return True
+
             _logger.debug(f"Detected Datatype: {app1.annotation_type}")
-            if app1.annotation_type == 'GenBank_Annotation':
-                app1.process_genbank_annotation()
-                app1.update_organism_table()
-
-            if app1.annotation_type in ['Partial_Annotation', 'Minimal_Annotation']:
-                process_status = app1.process_partial_annotations()
-                if process_status:
-                    app1.update_organism_table()
-                    # app1.import_protein_annotation()
-                    _logger.info("Data processing successful")
-                    return True
-                else:
-                    _logger.info("Data upload failed")
-                    return False
-
             if app1.annotation_type == 'No_Annotation':
                 _logger.error("Under development")
+                return False
+
+            # The organism is stored completely or not at all, so a failed upload can simply be run again
+            with app1.db_connection.transaction():
+                if app1.annotation_type == 'GenBank_Annotation':
+                    process_status = app1.process_genbank_annotation()
+                else:
+                    process_status = app1.process_partial_annotations()
+                if process_status:
+                    app1.update_organism_table()
+
+        if process_status:
+            _logger.info("Data processing successful")
+        else:
+            _logger.error("Data upload failed")
+        return process_status
 
     def import_protein_annotation(self):
         _logger.debug("Processing protein annotation data: start")
@@ -204,8 +212,11 @@ class App(ConfigFileHandler):
                 _logger.info(f"eggnog data is provided: {app1.org_config.eggnog}")
                 if app1.org_config.eggnog.exists():
                     _logger.info("Processing eggnog data")
-                    protein_annotation_obj.parse_eggnog_result(app1.org_config.eggnog)
-                    protein_annotation_obj.upload_eggnog_data()
+                    with app1.db_connection.upload_lock(), app1.db_connection.transaction():
+                        protein_annotation_obj.parse_eggnog_result(app1.org_config.eggnog)
+                        protein_annotation_obj.upload_eggnog_data()
+                else:
+                    _logger.warning(f"File not found, so there is no eggnog data to upload: {app1.org_config.eggnog}")
             else:
                 _logger.info("eggnog data is not provided")
 
@@ -272,7 +283,7 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
         self.path_config = path_config
 
         self.db_connection = Database(db_config.host, db_config.db_username, db_config.db_password, db_config.db_name,
-                                      1, port=db_config.db_port)
+                                      1, port=db_config.db_port, ssl_ca=db_config.ssl_ca)
 
         self.file_upload = UploadTableData(self.db_connection, self.path_config.upload_dir)
         Taxonomy.__init__(self, self.db_connection, org_config.organism, org_config.strain, org_config.assembly_version, org_config.version)
@@ -282,11 +293,11 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
         _logger.info('Processing  GenBank type Data: start')
         file_path = Path(self.org_config.GenBank)
         if not file_path.exists():
-            file_path = self.org_config.config_file_path.parent.joinpath(file_path)
+            file_path = self.org_config.org_config_file.parent.joinpath(file_path)
 
         if file_path.exists():
-            file_handler = genbank_parser.open_input_file(file_path)
-            (feature_dct, sequence_dct) = genbank_parser.get_data(file_handler)
+            with genbank_parser.open_input_file(file_path) as file_handler:
+                (feature_dct, sequence_dct) = genbank_parser.get_data(file_handler)
 
             feature_dct = fix_multiple_splicing_bugs(feature_dct)
             model_gff_obj = ModelGFFDict(sequence_dct, feature_dct)
@@ -295,13 +306,18 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
             # (sequence_dct, feature_dct) = process_type1_data(org_config)
             self.minimal_annotation_data(sequence_dct, feature_dct)
             self.file_upload.upload_central_dogma_data()
+            return True
 
         else:
             _logger.error("File not found: {}".format(self.org_config.GenBank))
+            return False
 
     def process_partial_annotations(self):
         _logger.info("Partial annotation step")
         random_string = general_utility.random_string(20)
+
+        if self.org_config.fasta is None or self.org_config.gff is None:
+            raise ValueError("The organism configuration file needs FASTA and GFF, or GenBank")
 
         annotation_obj = AnnotationData(self.org_config)
         feature_dct = annotation_obj.prepare_gal_model()
@@ -374,8 +390,8 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
             else:
                 _logger.debug(f"Contig not found in the gff({idx}): {scaffold}")
                 gal_table.na_sequenceimp_scaffold(gal_table.NaSequenceId, scaffold, sequence)
-                scaffold_na_sequence_id = gal_table.NaSequenceId
                 gal_table.NaSequenceId += 1
+        gal_table.close_files()
 
     def import_protein_annotation(self):
         _logger.debug("Processing protein annotation data: start")

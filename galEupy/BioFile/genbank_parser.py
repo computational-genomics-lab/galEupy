@@ -522,12 +522,12 @@ def parse_location(location):
         loc = _re_substitute.sub(r'', location)
         tmp = re.split(",", loc)
         for loc in tmp:
-            val = re.split("\.\.", loc)
+            val = re.split(r"\.\.", loc)
             location_array.append(val)
     else:
         # loc = re.sub(r'[^0-9\.,]', '', location)
         loc = _re_substitute.sub(r'', location)
-        tmp = re.split("\.\.", loc)
+        tmp = re.split(r"\.\.", loc)
         location_array.append(tmp)
 
     return location_array, stand
@@ -540,10 +540,10 @@ def open_input_file(input_filename):
     except IOError as e:
         _logger.error("Genbank file: {}".format(input_filename))
         _logger.error("I/O error({0}): {1}".format(e.errno, e.strerror))
-        sys.exit(0)
+        sys.exit(1)
     except ValueError:
         _logger.error("Could not convert data to an integer.")
-        sys.exit(0)
+        sys.exit(1)
     except:
         _logger.error("Unexpected error:", sys.exc_info()[0])
         raise

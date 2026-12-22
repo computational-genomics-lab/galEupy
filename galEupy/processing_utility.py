@@ -1,5 +1,5 @@
 from .general_utility import translate, reverse_complement, read_fasta_to_dictionary, product_to_dictionary
-import json
+from functools import cached_property
 from .BioFile import gff_parser
 import logging
 _logger = logging.getLogger("galEupy.processing_utility")
@@ -9,18 +9,18 @@ class AnnotationData:
     def __init__(self, org_config):
         self.org_config = org_config
 
-    @property
+    @cached_property
     def sequence_dct(self):
         sequence_dct = read_fasta_to_dictionary(self.org_config.fasta)
         return sequence_dct
 
-    @property
+    @cached_property
     def gff_dct(self):
         gff_obj = gff_parser.ReadGFF3(self.org_config.gff)
         gff_dct = gff_obj.reader()
         return gff_dct
 
-    @property
+    @cached_property
     def product_dct(self):
         if self.org_config.product is not None:
             blast_dct = product_to_dictionary(self.org_config.product)
@@ -170,8 +170,8 @@ def get_start_end_list(location_list, strand):
 
 def merge_cds_list(sequence, location_list, strand):
     sorted_location_list = sorted(location_list)
-    cds_sequence = ''
-    for i, location in enumerate(sorted_location_list):
+    segments = []
+    for location in sorted_location_list:
         if len(location) == 1:
             start_cds = int(location[0])-1
             end_cds = int(location[0]) - 1
@@ -180,9 +180,10 @@ def merge_cds_list(sequence, location_list, strand):
             end_cds = int(location[1])-1
 
         if start_cds < end_cds:
-            cds_sequence = cds_sequence + sequence[start_cds:end_cds]
+            segments.append(sequence[start_cds:end_cds])
         else:
-            cds_sequence = cds_sequence + sequence[end_cds:start_cds]
+            segments.append(sequence[end_cds:start_cds])
+    cds_sequence = ''.join(segments)
     if strand == '-':
         cds_sequence = reverse_complement(cds_sequence)
 

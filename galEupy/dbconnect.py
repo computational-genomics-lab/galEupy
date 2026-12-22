@@ -1,35 +1,98 @@
-import pymysql
-import sys
+import hashlib
 import logging
+import re
+import sys
 import warnings
+from contextlib import contextmanager
+
+import pymysql
+
 warnings.filterwarnings("ignore", category=pymysql.Warning)
 _logger = logging.getLogger("galEupy.dbconnect")
 
 
+def quote_identifier(name):
+    """
+    Return a database or table name quoted for use in SQL. Identifiers can't be sent as query
+    parameters, so anything other than letters, digits, "_", "$" and "-" is refused.
+    """
+    if not re.fullmatch(r"[0-9A-Za-z_$-]{1,64}", str(name)):
+        raise ValueError(f"Invalid database or table name: {name!r}")
+    return f"`{name}`"
+
+
+class GuardedConnection(pymysql.connections.Connection):
+    """
+    A connection that only sends the file it was asked to load.
+
+    With LOAD DATA LOCAL the server names the file it wants, in reply to any query, and PyMySQL
+    sends it. A hostile or impersonated server could so read any file of the user running galEupy.
+    """
+    allowed_infile = None
+    _awaiting_reply = False
+
+    def _read_query_result(self, *args, **kwargs):
+        self._awaiting_reply = True
+        try:
+            return super()._read_query_result(*args, **kwargs)
+        finally:
+            self._awaiting_reply = False
+
+    def _read_packet(self, *args, **kwargs):
+        packet = super()._read_packet(*args, **kwargs)
+        # Only the first packet of a reply can be a file request; a later one that starts with the
+        # same byte is a row whose first column is NULL.
+        if self._awaiting_reply:
+            self._awaiting_reply = False
+            if packet.is_load_local_packet():
+                requested = packet.get_all_data()[1:].decode("utf-8", "replace")
+                if self.allowed_infile is None or requested != self.allowed_infile:
+                    self._force_close()
+                    raise pymysql.err.OperationalError(
+                        f"The database server asked for a file that galEupy isn't loading: {requested!r}")
+        return packet
+
+
+def server_message(cursor):
+    """ Return the server's summary of the last statement """
+    message = getattr(cursor._result, 'message', None) or b''
+    return message.decode('utf-8', 'replace') if isinstance(message, bytes) else str(message)
+
+
 class BaseDatabase:
-    def __init__(self, host, user, password, port=None):
+    def __init__(self, host, user, password, port=None, ssl_ca=None):
         self.host = host
         self.user = user
         self.password = password
         self.port = 3306 if port is None else port
+        self.ssl_ca = ssl_ca
+        self.connection = None
+
+    def connect(self, **options):
+        if self.ssl_ca:
+            options.update(ssl_ca=str(self.ssl_ca), ssl_verify_cert=True, ssl_verify_identity=True)
+        return GuardedConnection(host=self.host, user=self.user, password=self.password, port=self.port, **options)
+
+    def __del__(self):
+        connection = getattr(self, 'connection', None)
+        if connection is not None and connection.open:
+            connection.close()
 
 
 class DatabaseCreate(BaseDatabase):
-    def __init__(self, host, user, password, port=None):
-        BaseDatabase.__init__(self, host, user, password, port)
+    def __init__(self, host, user, password, port=None, ssl_ca=None):
+        BaseDatabase.__init__(self, host, user, password, port, ssl_ca)
         try:
-            self.connection = pymysql.connect(host=self.host, user=self.user, password=self.password, port=self.port)
+            self.connection = self.connect()
             self.cursor = self.connection.cursor()
         except pymysql.Error as e:
             _logger.error(f"Error in database connection.......: {e}")
-
-            sys.exit(0)
+            sys.exit(1)
 
     def db_existence(self, db_name):
         try:
-            query = f"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{db_name}'"
             cursor = self.connection.cursor(pymysql.cursors.DictCursor)
-            cursor.execute(query)
+            cursor.execute("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = %s", (db_name,))
             return cursor.fetchone()
         except pymysql.Error as e:
             _logger.error("Error {}".format(e))
@@ -37,8 +100,7 @@ class DatabaseCreate(BaseDatabase):
 
     def create(self, db_name):
         try:
-            query = "CREATE DATABASE {}".format(db_name)
-            self.cursor.execute(query)
+            self.cursor.execute(f"CREATE DATABASE {quote_identifier(db_name)}")
             self.connection.commit()
             _logger.debug(f"{db_name} create database: successful")
         except pymysql.Error as e:
@@ -48,97 +110,133 @@ class DatabaseCreate(BaseDatabase):
 
     def drop_database(self, db_name):
         try:
-            query = f"DROP DATABASE {db_name}"
-            cursor = self.connection.cursor(pymysql.cursors.DictCursor)
-            cursor.execute(query)
+            self.cursor.execute(f"DROP DATABASE {quote_identifier(db_name)}")
             _logger.debug(f"{db_name} deletion: successful")
         except pymysql.Error as e:
             _logger.error(f"Failed to delete  database: {db_name} \n{e}")
             self.connection.rollback()
             return None
 
-    def rowcount(self, query):
-        try:
-            cursor = self.connection.cursor(pymysql.cursors.DictCursor)
-            cursor.execute(query)
-            return cursor.rowcount
-
-        except pymysql.Error:
-            self.connection.rollback()
-
-    def __del__(self):
-        self.connection.close()
+    def table_exists(self, db_name, table):
+        self.cursor.execute("SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s",
+                            (db_name, table))
+        return self.cursor.fetchone() is not None
 
 
-def check_db_connection(host, db_username, db_password, port=3306):
+def check_db_connection(host, db_username, db_password, port=None, ssl_ca=None):
     _logger.debug("Checking db connection")
-    db = pymysql.connect(host=host, user=db_username, password=db_password, port=port)
-    cursor = db.cursor()
-
+    database = BaseDatabase(host, db_username, db_password, port, ssl_ca)
     try:
-        cursor.execute("SELECT VERSION()")
-        results = cursor.fetchone()
-        if results:
-            return True
-        else:
-            return False
+        database.connection = database.connect()
+        with database.connection.cursor() as cursor:
+            cursor.execute("SELECT VERSION()")
+            return cursor.fetchone() is not None
     except pymysql.Error as e:
-        _logger.error(f"ERROR {e.args[0]} IN CONNECTION: {e.args[1]}")
-
-
-def create_db_dots_connection(db_config):
-    # db_name = DbNames(db_config.db_prefix)
-    db = Database(db_config.host, db_config.db_username, db_config.db_password, db_config.db_name, 0)
-    return db
+        _logger.error(f"Error in database connection: {e}")
+        return False
 
 
 class Database(BaseDatabase):
-    def __init__(self, host, user, password, db, infile, port=None):
-        BaseDatabase.__init__(self, host, user, password, port)
+    def __init__(self, host, user, password, db, infile, port=None, ssl_ca=None):
+        BaseDatabase.__init__(self, host, user, password, port, ssl_ca)
         self.db = db
-        self.infile = infile
-        self.db_param = None
-        if self.infile == 1:
-            self.db_param = 1
-        else:
-            self.db_param = 0
+        self.in_transaction = False
         try:
-            self.connection = pymysql.connect(host=self.host, user=self.user, passwd=self.password, database=self.db,
-                                              local_infile=self.db_param, port=self.port)
+            self.connection = self.connect(database=self.db, local_infile=bool(infile))
             self.cursor = self.connection.cursor()
         except pymysql.Error as e:
             _logger.error("MySQL::Error in database connection. %s" % str(e))
-            sys.exit(0)
+            sys.exit(1)
 
-    def insert(self, query):
+    @contextmanager
+    def transaction(self):
+        """
+        Everything inside is stored together, or not at all: the first error rolls it back and is raised.
+        """
+        self.in_transaction = True
         try:
-            self.cursor.execute(query)
+            yield self
             self.connection.commit()
+        except BaseException:
+            if self.connection.open:
+                self.connection.rollback()
+            raise
+        finally:
+            self.in_transaction = False
+
+    @contextmanager
+    def upload_lock(self, timeout=3600):
+        """
+        Allow one upload into a database at a time. Row IDs are assigned from the highest ID in each table, and
+        LOAD DATA LOCAL skips rows whose ID exists, so two uploads at once would silently lose data.
+        """
+        name = "galEupy_" + hashlib.sha256(self.db.encode()).hexdigest()[:32]
+        self.cursor.execute("SELECT GET_LOCK(%s, 0)", (name,))
+        if self.cursor.fetchone()[0] != 1:
+            _logger.warning(f"Waiting for another galEupy upload into {self.db} to finish")
+            self.cursor.execute("SELECT GET_LOCK(%s, %s)", (name, timeout))
+            if self.cursor.fetchone()[0] != 1:
+                raise RuntimeError(f"Another galEupy upload into {self.db} is still running")
+        try:
+            self.connection.commit()  # so that reads see what the previous upload stored
+            yield self
+        finally:
+            if self.connection.open:
+                self.cursor.execute("SELECT RELEASE_LOCK(%s)", (name,))
+
+    def insert(self, query, args=None):
+        """
+        Run a statement that changes the database. Inside transaction() an error is raised, otherwise it is logged.
+        """
+        try:
+            self.cursor.execute(query, args)
+            if not self.in_transaction:
+                self.connection.commit()
+            return self.cursor.rowcount
         except pymysql.Error as e:
+            if self.in_transaction:
+                raise
             _logger.error("Error {}".format(e))
-            # _logger.debug("Query: {}".format(query))
             self.connection.rollback()
 
-    def query(self, query):
+    def load_file(self, table, path, columns=(), separator='\t', optionally_enclosed=True):
+        """
+        Load a delimited text file into a table with LOAD DATA LOCAL.
+        """
+        path = str(path)
+        column_sql = f"({', '.join(quote_identifier(column) for column in columns)})" if columns else ""
+        query = f"""LOAD DATA LOCAL INFILE %s INTO TABLE {quote_identifier(table)}
+        FIELDS TERMINATED BY %s {'OPTIONALLY' if optionally_enclosed else ''} ENCLOSED BY '"'
+        LINES TERMINATED BY '\\n' {column_sql}"""
+        self.connection.allowed_infile = path
+        try:
+            rows = self.insert(query, (path, separator))
+        finally:
+            self.connection.allowed_infile = None
+        # e.g. "Records: 10  Deleted: 0  Skipped: 1  Warnings: 1": LOCAL skips rows that don't fit, without an error
+        _logger.debug(f"{table}: loaded {rows} rows from {path}. {server_message(self.cursor)}")
+        return rows
+
+    def query(self, query, args=None):
         try:
             cursor = self.connection.cursor(pymysql.cursors.DictCursor)
-            cursor.execute(query)
+            cursor.execute(query, args)
             return cursor.fetchall()
         except pymysql.Error as e:
+            if self.in_transaction:
+                raise
             _logger.error("Error {}".format(e))
 
-    def query_one(self, query):
+    def query_one(self, query, args=None):
         try:
             cursor = self.connection.cursor(pymysql.cursors.DictCursor)
-            cursor.execute(query)
+            cursor.execute(query, args)
             return cursor.fetchone()
         except pymysql.Error as e:
+            if self.in_transaction:
+                raise
             _logger.error("Error {}".format(e))
 
-    def rowcount(self, query):
-        cursor = self.connection.cursor(pymysql.cursors.DictCursor)
-        cursor.execute(query)
-        return cursor.rowcount
-
-    def __del__(self):
-        self.connection.close()
+    def is_empty(self, table):
+        self.cursor.execute(f"SELECT 1 FROM {quote_identifier(table)} LIMIT 1")
+        return self.cursor.fetchone() is None

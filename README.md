@@ -28,14 +28,24 @@ galEupy --help
 
 ### Database Configuration (database.ini)
 
+Use a MySQL account that can only change galEupy's database, not `root`. An administrator creates it once,
+and allows `LOAD DATA LOCAL`, which galEupy loads its files with:
+```sql
+CREATE USER 'galeupy'@'localhost' IDENTIFIED BY 'your_password';
+GRANT ALL ON gal_db.* TO 'galeupy'@'localhost';
+SET PERSIST local_infile = 1;   -- MySQL 8; on older versions set it in my.cnf
+```
+
 Create/modify database.ini with MySQL credentials:
 ```bash
 [dbconnection]
-db_username = your_username
+db_username = galeupy
 db_password = your_password
 host = localhost
 db_name = gal_db
+# ssl_ca = /path/to/ca.pem   # for a server on another machine: encrypts the connection and checks the server
 ```
+The file holds a password, so run `chmod 600 database.ini` and don't commit it.
 ### Organism Configuration Template (organism_config_format.ini)
 Template for organism uploads:
 ```bash
@@ -62,6 +72,12 @@ Use the CLI with -db flag to specify configuration:
 |galEupy -db database.ini -info	|Check database status|
 |galEupy -db database.ini -remove_org	-org organism.ini|Remove specific organism|
 |galEupy -db database.ini -remove_db	|WARNING: Wipe entire database|
+
+An organism is stored completely or not at all: if an upload fails, galEupy says why, exits with status 1 and
+leaves the database as it was, so you can run it again. Uploads into the same database take turns.
+
+Databases made by an older version work as they are. To give one the index that makes organism lookups fast, run this
+in it once: `ALTER TABLE taxon ADD INDEX taxon_name (taxon_name);`
 
 ## Batch upload pipeline <a name="batch-upload-pipeline"></a>
 ### Automated pipeline

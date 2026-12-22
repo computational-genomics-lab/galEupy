@@ -1,8 +1,14 @@
 import configparser
-from pathlib import Path
 import logging
+import os
+import re
+import stat
+from functools import cached_property
+from pathlib import Path
 from .directory_utility import BaseUploadDirectory
 _logger = logging.getLogger("galEupy.config_utility")
+
+DATA_PATH = Path(__file__).resolve().parent.joinpath('data')
 
 
 class ConfigFileHandler:
@@ -27,19 +33,19 @@ class ConfigFileHandler:
         _logger.info(f"Path configuration file: {self.path_config_file}")
         _logger.info(f"Organism configuration file: {self.org_config_file}")
 
-    @property
+    @cached_property
     def db_config(self):
         if self.path_check(self.db_config_file):
             db_config = DatabaseConf(self.db_config_file)
             return db_config
 
-    @property
+    @cached_property
     def path_config(self):
         if self.path_check(self.path_config_file):
             path_config = PathConf(self.path_config_file)
             return path_config
 
-    @property
+    @cached_property
     def org_config(self):
         if self.path_check(self.org_config_file):
             org_config = OrganismConf(self.org_config_file)
@@ -65,7 +71,7 @@ class ConfigReader:
         """
         self.config_file = Path(filename)
 
-    @property
+    @cached_property
     def config(self):
         """
         Returns the configparser object
@@ -96,7 +102,11 @@ class ConfigReader:
             options = self.config.options(section)
             for option in options:
                 try:
-                    dict1[option] = self.config.get(section, option)
+                    try:
+                        dict1[option] = self.config.get(section, option)
+                    except configparser.InterpolationError:
+                        # a "%" that isn't configparser syntax, as in a password
+                        dict1[option] = self.config.get(section, option, raw=True)
                     if dict1[option] == -1:
                         # DebugPrint("skip: %s" % option)
                         _logger.error("skip: %s" % option)
@@ -112,7 +122,7 @@ class ConfigReader:
         # to solve the path
         if not Path(key_entry).is_absolute():
             key_entry = self.config_file.parent.resolve().joinpath(key_entry)
-        return key_entry
+        return Path(key_entry)
 
     def check_keys(self, section_dct, keys_list):
         key_entry_value = None
@@ -130,43 +140,43 @@ def database_config_reader(filename):
     config_obj = ConfigReader(filename)
 
     section_map = config_obj.section_map("dbconnection")
-    host = section_map['host']
-    db_username = section_map['db_username']
-    db_password = section_map['db_password']
-    db_name = section_map['db_name']
+    missing = [key for key in ('host', 'db_username', 'db_password', 'db_name') if key not in section_map]
+    if missing:
+        raise ConfigError(f"{filename}: missing {', '.join(missing)} in [dbconnection]")
 
-    db_port = section_map['port'] if 'port' in section_map else None
-    if db_port == '':
-        db_port = None
+    if section_map['db_password']:
+        warn_if_readable_by_others(filename)
+
+    db_port = section_map.get('port') or None
     if db_port is not None:
         db_port = int(db_port)
-    return host, db_username, db_password, db_name, db_port
+    ssl_ca = config_obj.check_key(section_map, 'ssl_ca')
+    return (section_map['host'], section_map['db_username'], section_map['db_password'], section_map['db_name'],
+            db_port, ssl_ca)
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def warn_if_readable_by_others(filename):
+    if os.name == 'posix' and Path(filename).exists():
+        if stat.S_IMODE(os.stat(filename).st_mode) & (stat.S_IRGRP | stat.S_IROTH):
+            _logger.warning(f"Other users of this computer can read the database password in {filename}. "
+                            f"To prevent it: chmod 600 {filename}")
 
 
 class DatabaseConf:
     def __init__(self, filename):
-        (self.host, self.db_username, self.db_password, self.db_name, self.db_port) = database_config_reader(filename)
+        (self.host, self.db_username, self.db_password, self.db_name, self.db_port,
+         self.ssl_ca) = database_config_reader(filename)
 
 
-class DatabaseConfig(ConfigReader):
+class DatabaseConfig(ConfigReader, DatabaseConf):
     def __init__(self, filename):
         ConfigReader.__init__(self, filename)
         self.db_config_file = filename
-        self.host, self.db_username, self.db_password, self.db_name, self.db_port = self.config_reader()
-
-    def config_reader(self):
-        section_map = self.section_map("dbconnection")
-        host = section_map['host']
-        db_username = section_map['db_username']
-        db_password = section_map['db_password']
-        db_name = section_map['db_name']
-
-        db_port = section_map['port'] if 'port' in section_map else None
-        if db_port == '':
-            db_port = None
-        if db_port is not None:
-            db_port = int(db_port)
-        return host, db_username, db_password, db_name, db_port
+        DatabaseConf.__init__(self, filename)
 
 
 def organism_config_reader(filename):
@@ -178,6 +188,10 @@ def organism_config_reader(filename):
     version = config_org_details['strain_number']
     strain = config_org_details['strain']
     assembly_version = config_org_details['assembly_version']
+    if not re.fullmatch(r'[0-9]+(\.[0-9]+)?', version):
+        raise ConfigError(f"{filename}: strain_number must be a number, not {version!r}")
+    if len(organism.split()) < 2:
+        raise ConfigError(f"{filename}: Organism must have a genus and a species, not {organism!r}")
 
     # header : SequenceType
     sequence_type = config_obj.section_map('SequenceType')['sequencetype']

@@ -1,9 +1,8 @@
-from pathlib import Path
-import pkg_resources
+import tempfile
 import logging
 from .dbconnect import DatabaseCreate, Database
 from .commondata import DownloadCommonData, upload_shared_data
-from .config_utility import DatabaseConfig
+from .config_utility import DATA_PATH, DatabaseConfig
 _logger = logging.getLogger("galEupy.dbschema")
 
 
@@ -14,6 +13,9 @@ def database_schema(db_config):
 
     if schema_existence:
         _logger.debug('Database Schema already exist')
+        if schema.db_connection.is_empty('taxon'):
+            _logger.info('The taxonomy table is empty, so the shared data is loaded again')
+            schema.download_upload_commondata()
         return True
     else:
         _logger.debug('Uploading Database Scheme : Processing')
@@ -32,10 +34,7 @@ def database_schema(db_config):
 class DefaultSchemaPath:
     def __init__(self):
         db_schema = "DbSchema.sql"
-        self.default_data_path = pkg_resources.resource_filename('galEupy', 'data')
-        schema_path = Path(self.default_data_path).joinpath('DbSchema')
-
-        self.schema_path = schema_path.joinpath(db_schema)
+        self.schema_path = DATA_PATH.joinpath('DbSchema', db_schema)
 
 
 class UploadSchema(DefaultSchemaPath, DatabaseConfig):
@@ -51,7 +50,7 @@ class UploadSchema(DefaultSchemaPath, DatabaseConfig):
         DatabaseConfig.__init__(self, db_config)
 
         # _logger.debug('UploadSchema class initiation')
-        self.db = DatabaseCreate(self.host, self.db_username, self.db_password, port=self.db_port)
+        self.db = DatabaseCreate(self.host, self.db_username, self.db_password, port=self.db_port, ssl_ca=self.ssl_ca)
         self.db_name = self.db_name
 
     def create_database(self):
@@ -62,17 +61,13 @@ class UploadSchema(DefaultSchemaPath, DatabaseConfig):
     @property
     def db_connection(self):
         _logger.debug("connect to database")
-        db_dots = Database(self.host, self.db_username, self.db_password, self.db_name, 1, port=self.db_port)
+        db_dots = Database(self.host, self.db_username, self.db_password, self.db_name, 1, port=self.db_port,
+                           ssl_ca=self.ssl_ca)
         return db_dots
 
     def check_schema_existence(self):
         # _logger.debug('Checking Schema existence')
-        sql_tax = "SELECT * FROM {}.geneticcode;".format(self.db_name)
-        row_tax = self.db.rowcount(sql_tax)
-        if row_tax is None:
-            return False
-        else:
-            return True
+        return self.db.table_exists(self.db_name, 'geneticcode')
 
     def upload_schema(self):
         if self.db.db_existence(self.db_name) is None:
@@ -89,24 +84,16 @@ class UploadSchema(DefaultSchemaPath, DatabaseConfig):
             _logger.error(f"File not found: {self.schema_path}")
 
     def add_database_constrain(self):
-        organism_table = self.db_name + ".organism"
-        taxonomy_table = self.db_name + ".taxon"
-
-        organism_constrain_query = f"""ALTER TABLE {organism_table} ADD FOREIGN KEY (taxon_ID) 
-        REFERENCES {taxonomy_table}(ncbi_taxon_ID);"""
-
-        self.db_connection.query(organism_constrain_query)
+        self.db_connection.insert("ALTER TABLE organism ADD FOREIGN KEY (taxon_ID) REFERENCES taxon(ncbi_taxon_ID)")
 
     def download_upload_commondata(self):
-        _logger.debug("Downloading common data")
-        default_data_path = pkg_resources.resource_filename('galEupy', 'data')
-        default_common_data_path = Path(default_data_path).joinpath('CommonData')
-        download_1 = DownloadCommonData(default_common_data_path)
-        download_1.download_parse_goterm_and_taxon()
+        # The downloaded files are only needed until they are in the database
+        with tempfile.TemporaryDirectory(prefix='galEupy_') as download_path:
+            _logger.debug("Downloading common data")
+            DownloadCommonData(download_path).download_parse_goterm_and_taxon()
 
-        _logger.debug("Uploading common data")
-
-        upload_shared_data(self.db_connection, default_common_data_path)
+            _logger.debug("Uploading common data")
+            upload_shared_data(self.db_connection, DATA_PATH.joinpath('CommonData'), download_path)
         """
         shared_data = UploadCommonData(default_common_data_path, self.db_sres)
         shared_data.upload_genetic_code()

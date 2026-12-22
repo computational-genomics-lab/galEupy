@@ -5,6 +5,7 @@ import re
 import csv
 # from .BioFile.interproscan_parser import ParseInterproResult
 from .directory_utility import ProteinAnnotationFiles
+from .general_utility import tsv_escape
 # import time
 import pprint
 
@@ -22,7 +23,7 @@ class TranscriptMap:
 
 
     def build_transcript_map_dct(self):
-        sql_query = f"""
+        sql_query = """
 SELECT gi.gene_instance_ID, mrna.name AS mrna_name, cds.name AS cds_name,
  p.name AS protein_name FROM nasequenceimp na JOIN nafeatureimp mrna
  ON mrna.na_sequence_ID = na.na_sequence_ID AND
@@ -31,13 +32,13 @@ SELECT gi.gene_instance_ID, mrna.name AS mrna_name, cds.name AS cds_name,
    cds ON cds.na_sequence_ID = na.na_sequence_ID AND
    cds.feature_type = 'cds' JOIN protein p ON
      p.gene_instance_ID = gi.gene_instance_ID WHERE
-     na.taxon_ID =  {self.taxonomy_id} AND na.strain_number = {self.org_version}
+     na.taxon_ID = %s AND na.strain_number = %s
 
         """
 
         transcript_name_dct = {}
 
-        for row in self.db_dots.query(sql_query):
+        for row in self.db_dots.query(sql_query, (self.taxonomy_id, self.org_version)):
             gid = row['gene_instance_ID']
 
             # 1) map the raw mRNA ID (e.g. XM_… or g1.t1)
@@ -114,13 +115,13 @@ class BaseProteinAnnotations(ProteinAnnotationFiles, TableStatusID):
     def create_protein_file(self, taxonomy_id, org_version):
         _logger.debug("Creating protein file to store the protein information")
 
-        query = f"""select nf.feature_type, nf.name, p.description, p.gene_instance_ID, p.sequence from
-        nasequenceimp ns, nafeatureimp nf, geneinstance gi, protein p where ns.taxon_ID = {taxonomy_id}
-        and ns.strain_number = {org_version} and ns.sequence_type_ID = 6 and nf.na_sequence_ID = ns.na_sequence_ID
+        query = """select nf.feature_type, nf.name, p.description, p.gene_instance_ID, p.sequence from
+        nasequenceimp ns, nafeatureimp nf, geneinstance gi, protein p where ns.taxon_ID = %s
+        and ns.strain_number = %s and ns.sequence_type_ID = 6 and nf.na_sequence_ID = ns.na_sequence_ID
         and nf.feature_type = 'mRNA' and gi.na_feature_ID = nf.na_feature_ID and
         p.gene_instance_ID = gi.gene_instance_ID"""
 
-        result = self.db_dots.query(query)
+        result = self.db_dots.query(query, (taxonomy_id, org_version))
         with open(self.protein_file, 'w') as fh:
             for value in result:
                 header_text = f">{value['name']};gi='{value['gene_instance_id']}'\n{value['sequence']}\n"
@@ -146,13 +147,17 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
         field_list = ['Description', 'COG_category', 'GOs', 'EC', 'KEGG_ko', 'KEGG_Pathway',
                     'KEGG_Module', 'KEGG_Reaction', 'KEGG_rclass', 'BRITE', 'KEGG_TC', 'PFAMs']
 
-        with open(parsed_file, 'r') as file:
-            reader = csv.reader(file, delimiter='\t')
+        with open(parsed_file, 'r', encoding='utf-8') as file, open(self.eggnog, 'w', encoding='utf-8') as eggnog_write_fh:
+            # eggNOG-mapper doesn't quote, so a quote is part of the text
+            reader = csv.reader(file, delimiter='\t', quoting=csv.QUOTE_NONE)
             header_indices = {}
-            buffer = []
 
-            for idx, row in enumerate(reader):
-                if row[0].startswith('##'):
+            def field(field_name):
+                index = header_indices.get(field_name)
+                return row[index] if index is not None and index < len(row) else '-'
+
+            for row in reader:
+                if not row or row[0].startswith('##'):
                     continue
                 if row[0].startswith('#'):
                     header = row
@@ -167,18 +172,18 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
                     feature_name = "EGGNOG"
                     subclass_dct = {}
 
-                    desc = row[header_indices.get('Description', '')]
-                    cog_cat = row[header_indices.get('COG_category', '')]
-                    gos = row[header_indices.get('GOs', '')]
-                    kegg_ko = row[header_indices.get('KEGG_ko', '')]
-                    pfams = row[header_indices.get('PFAMs', '')]
+                    desc = field('Description')
+                    cog_cat = field('COG_category')
+                    gos = field('GOs')
+                    kegg_ko = field('KEGG_ko')
+                    pfams = field('PFAMs')
 
                     if desc != '-':
                         subclass_dct['COG'] = [desc, cog_cat] + [None] * 10
                     if gos != '-':
                         subclass_dct['GO'] = [None, None, gos] + [None] * 9
                     if kegg_ko != '-':
-                        kegg_values = [row[header_indices.get(key, '')] if row[header_indices.get(key, '')] != '-' else None for key in field_list[3:]]
+                        kegg_values = [None if field(key) == '-' else field(key) for key in field_list[3:]]
                         subclass_dct['KEGG'] = [None, None, None] + kegg_values
                     if pfams != '-':
                         subclass_dct['Pfam'] = [None] * 11 + [pfams]
@@ -187,10 +192,7 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
                         eggnog_row_id += 1
                         mapping_list = [eggnog_row_id, protein_instance_id, feature_name, subclass_view, self.taxonomy_id, self.org_version]
                         columns_data = mapping_list + data_list
-                        buffer.append("\t".join(map(str, columns_data)) + '\n')
-
-        with open(self.eggnog, 'w') as eggnog_write_fh:
-            eggnog_write_fh.write("".join(buffer))
+                        eggnog_write_fh.write("\t".join(map(tsv_escape, columns_data)) + '\n')
 
         _logger.info("Parsing EGGNOG data: Complete")
 
@@ -203,8 +205,4 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
                     'domain_name', 'prediction_id', 'go_id',
                     'text1', 'text2', 'text3', 'text4', 'text5', 'text6', 'text7', 'text8', 'text9']
 
-        query = f"""LOAD DATA LOCAL INFILE '{self.eggnog}' INTO TABLE proteininstancefeature FIELDS
-        TERMINATED BY '\t' OPTIONALLY ENCLOSED BY '"' LINES
-        TERMINATED BY '\n' ({",".join(column_list) })"""
-
-        self.db_conn.insert(query)
+        self.db_conn.load_file('proteininstancefeature', self.eggnog, column_list)

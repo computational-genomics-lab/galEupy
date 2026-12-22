@@ -5,44 +5,50 @@ import logging
 _logger = logging.getLogger("galEupy.general_utility")
 
 
+_COMPLEMENT = str.maketrans('ACGT', 'TGCA')
+
+_CODON_TABLE = {
+    'ATA': 'I', 'ATC': 'I', 'ATT': 'I', 'ATG': 'M',
+    'ACA': 'T', 'ACC': 'T', 'ACG': 'T', 'ACT': 'T',
+    'AAC': 'N', 'AAT': 'N', 'AAA': 'K', 'AAG': 'K',
+    'AGC': 'S', 'AGT': 'S', 'AGA': 'R', 'AGG': 'R',
+    'CTA': 'L', 'CTC': 'L', 'CTG': 'L', 'CTT': 'L',
+    'CCA': 'P', 'CCC': 'P', 'CCG': 'P', 'CCT': 'P',
+    'CAC': 'H', 'CAT': 'H', 'CAA': 'Q', 'CAG': 'Q',
+    'CGA': 'R', 'CGC': 'R', 'CGG': 'R', 'CGT': 'R',
+    'GTA': 'V', 'GTC': 'V', 'GTG': 'V', 'GTT': 'V',
+    'GCA': 'A', 'GCC': 'A', 'GCG': 'A', 'GCT': 'A',
+    'GAC': 'D', 'GAT': 'D', 'GAA': 'E', 'GAG': 'E',
+    'GGA': 'G', 'GGC': 'G', 'GGG': 'G', 'GGT': 'G',
+    'TCA': 'S', 'TCC': 'S', 'TCG': 'S', 'TCT': 'S',
+    'TTC': 'F', 'TTT': 'F', 'TTA': 'L', 'TTG': 'L',
+    'TAC': 'Y', 'TAT': 'Y', 'TAA': '_', 'TAG': '_',
+    'TGC': 'C', 'TGT': 'C', 'TGA': '_', 'TGG': 'W',
+}
+
+
+def tsv_escape(value):
+    """
+    Escape a value for a file read by LOAD DATA, so that text from an input file (a tab, a backslash or a leading
+    quote in a product name, for example) can't shift or change the columns that follow it.
+    """
+    value = str(value)
+    if '\\' in value or '\t' in value or '\n' in value:
+        value = value.replace('\\', '\\\\').replace('\t', '\\t').replace('\n', '\\n')
+    if value.startswith('"'):
+        value = '\\' + value
+    return value
+
+
 def reverse_complement(sequence):
-    complement = {'A': 'T', 'C': 'G', 'G': 'C', 'T': 'A'}
-    reverse_complement_sequence = "".join(complement.get(base, base) for base in reversed(sequence))
-    return reverse_complement_sequence
+    return sequence[::-1].translate(_COMPLEMENT)
 
 
 def translate(dna_string):
     # Translate a given DNA sequence into protein
-    protein = []
-    table = {
-        'ATA': 'I', 'ATC': 'I', 'ATT': 'I', 'ATG': 'M',
-        'ACA': 'T', 'ACC': 'T', 'ACG': 'T', 'ACT': 'T',
-        'AAC': 'N', 'AAT': 'N', 'AAA': 'K', 'AAG': 'K',
-        'AGC': 'S', 'AGT': 'S', 'AGA': 'R', 'AGG': 'R',
-        'CTA': 'L', 'CTC': 'L', 'CTG': 'L', 'CTT': 'L',
-        'CCA': 'P', 'CCC': 'P', 'CCG': 'P', 'CCT': 'P',
-        'CAC': 'H', 'CAT': 'H', 'CAA': 'Q', 'CAG': 'Q',
-        'CGA': 'R', 'CGC': 'R', 'CGG': 'R', 'CGT': 'R',
-        'GTA': 'V', 'GTC': 'V', 'GTG': 'V', 'GTT': 'V',
-        'GCA': 'A', 'GCC': 'A', 'GCG': 'A', 'GCT': 'A',
-        'GAC': 'D', 'GAT': 'D', 'GAA': 'E', 'GAG': 'E',
-        'GGA': 'G', 'GGC': 'G', 'GGG': 'G', 'GGT': 'G',
-        'TCA': 'S', 'TCC': 'S', 'TCG': 'S', 'TCT': 'S',
-        'TTC': 'F', 'TTT': 'F', 'TTA': 'L', 'TTG': 'L',
-        'TAC': 'Y', 'TAT': 'Y', 'TAA': '_', 'TAG': '_',
-        'TGC': 'C', 'TGT': 'C', 'TGA': '_', 'TGG': 'W',
-    }
-    end = len(dna_string) - (len(dna_string) % 3) - 1
-    for i in range(0, end, 3):
-        codon = dna_string[i:i + 3]
-        codon = codon.upper()
-        if codon in table:
-            amino_acid = table[codon]
-            protein.append(amino_acid)
-        else:
-            protein.append("N")
-
-    return "".join(protein)
+    dna_string = dna_string.upper()
+    end = len(dna_string) - (len(dna_string) % 3)
+    return "".join([_CODON_TABLE.get(dna_string[i:i + 3], "N") for i in range(0, end, 3)])
 
 
 def read_fasta_to_dictionary(genome_file):
@@ -50,53 +56,42 @@ def read_fasta_to_dictionary(genome_file):
     this function reads a sequence file in FASTA format and stores
     in a dictionary format for future manipulation
     """
-    filename = genome_file
     dct = {}
-
     id_name = ""
-    sequence = ""
-    first_pass = 1
+    lines = []
+    seen_header = False
 
-    read_fh = open(filename, 'r')
-    for i, line in enumerate(read_fh):
-        line = line.rstrip()
-        if re.search(r'^>(\S+)(\s+)(\S+)(\s+)(\S+)(\s+)(\S+)(\s+)(\S+)(\s+)(\S+)(.*)', line):
-
-            match_obj = re.search(r'^>(\S+)(\s+)(\S+)(\s+)(\S+)(\s+)(\S+)(\s+)(\S+)(\s+)(\S+)(.*)', line)
-            if not first_pass:
-                dct[id_name] = sequence
-            id_name = match_obj.group(1)
-            id_name = re.sub(r',', "", id_name)
-            first_pass = 0
-            sequence = ""
-
-        elif re.search(r'^>(\S+)(.*)', line):
-
-            match_obj = re.search(r'^>(\S+)(.*)', line)
-            if not first_pass:
-                dct[id_name] = sequence
-            id_name = match_obj.group(1)
-            id_name = re.sub(r'(\d+)_', "", id_name)
-            id_name = re.sub(r'.*\|', "", id_name)
-            first_pass = 0
-            sequence = ""
-        else:
-            sequence += line
-    dct[id_name] = sequence
+    with open(genome_file, 'r') as read_fh:
+        for line in read_fh:
+            line = line.rstrip()
+            if line.startswith('>') and len(line) > 1 and not line[1].isspace():
+                if seen_header:
+                    dct[id_name] = "".join(lines)
+                tokens = line[1:].split(None, 6)
+                if len(tokens) >= 6:
+                    id_name = tokens[0].replace(',', '')
+                else:
+                    id_name = re.sub(r'(\d+)_', "", tokens[0])
+                    id_name = re.sub(r'.*\|', "", id_name)
+                seen_header = True
+                lines = []
+            else:
+                lines.append(line)
+    dct[id_name] = "".join(lines)
 
     return dct
 
 
 def product_to_dictionary(filename):
     dct = {}
-    read_fh = open(filename, 'r')
-    for i, line in enumerate(read_fh):
-        line = line.rstrip()
-        if re.search(r'^#', line):
-            continue
-        tmp = re.split(r'\t', line)
-        if len(tmp) == 2:
-            dct[tmp[0]] = tmp[1]
+    with open(filename, 'r') as read_fh:
+        for line in read_fh:
+            line = line.rstrip()
+            if line.startswith('#'):
+                continue
+            tmp = line.split('\t')
+            if len(tmp) == 2:
+                dct[tmp[0]] = tmp[1]
     return dct
 
 
@@ -114,10 +109,10 @@ def get_date():
 class BaseCount:
     def __init__(self, sequence):
         self.sequence = sequence
-        self.A_count = len(re.findall("(?i)a", self.sequence))
-        self.T_count = len(re.findall("(?i)t", self.sequence))
-        self.G_count = len(re.findall("(?i)g", self.sequence))
-        self.C_count = len(re.findall("(?i)c", self.sequence))
+        self.A_count = sequence.count('A') + sequence.count('a')
+        self.T_count = sequence.count('T') + sequence.count('t')
+        self.G_count = sequence.count('G') + sequence.count('g')
+        self.C_count = sequence.count('C') + sequence.count('c')
 
     def length(self):
         return len(self.sequence)

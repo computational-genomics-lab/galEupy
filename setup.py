@@ -1,7 +1,8 @@
 from setuptools import setup, find_packages
 
 # Read version from galEupy/version.py
-exec(open('galEupy/version.py').read())
+with open('galEupy/version.py') as fh:
+    exec(fh.read())
 
 with open("README.md", "r") as fh:
     long_description = fh.read()
@@ -18,16 +19,14 @@ setup(
     long_description=long_description,
     long_description_content_type='text/markdown',
     url='https://github.com/computational-genomics-lab/GAL',
+    python_requires='>=3.8',
     install_requires=[
-        'pathlib>=1.0',
-        'pymysql>=1.0.0',
-        'numpy>=1.16',
+        # before 1.1.1, PyMySQL had an SQL injection vulnerability (CVE-2024-36039)
+        'pymysql[rsa]>=1.1.1',
     ],
     classifiers=[
         'Development Status :: 3 - Alpha',
-        'Programming Language :: Python :: 3.5',
-        'Programming Language :: Python :: 3.6',
-        'Programming Language :: Python :: 3.7',
+        'Programming Language :: Python :: 3',
         'License :: OSI Approved :: MIT License',
         'Operating System :: OS Independent'
     ],

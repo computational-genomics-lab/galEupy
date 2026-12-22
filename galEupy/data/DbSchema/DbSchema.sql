@@ -567,7 +567,8 @@ CREATE TABLE `proteininstancefeature` (
     `modification_date` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`protein_instance_feature_ID`),
   KEY `proteininstancefeature_FK01` (`protein_instance_ID`),
-  KEY `proteininstancefeature_FK02` (`prediction_algorithm_id`)
+  KEY `proteininstancefeature_FK02` (`prediction_algorithm_id`),
+  KEY `proteininstancefeature_organism` (`taxonomy_id`, `strain_number`)
 ) ENGINE=InnoDB AUTO_INCREMENT=1942002 DEFAULT CHARSET=utf8;
 
 CREATE TABLE COG_CATEGORIES (
@@ -603,7 +604,7 @@ INSERT INTO COG_CATEGORIES (cog_id, description) VALUES
 
 DROP TABLE IF EXISTS `KEGG`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `KEGG` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `KEGG` AS
 select
     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -626,7 +627,7 @@ from `proteininstancefeature`
 where (`proteininstancefeature`.`subclass_view` = 'KEGG');
 
 DROP TABLE IF EXISTS `COG`;
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `COG` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `COG` AS
 select
     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -642,7 +643,7 @@ where (`proteininstancefeature`.`subclass_view` = 'COG');
 
 DROP TABLE IF EXISTS `Pfam`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `Pfam` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `Pfam` AS
 select
     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -688,7 +689,7 @@ from `proteininstancefeature` where (`proteininstancefeature`.`subclass_view` = 
 DROP TABLE IF EXISTS `cds`;
 
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `cds` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `cds` AS
 select
 `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
 `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
@@ -707,7 +708,7 @@ where (`nafeatureimp`.`subclass_view` = 'CDS');
 --
 DROP TABLE IF EXISTS `externalnasequence`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `externalnasequence` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `externalnasequence` AS
 select
     `nasequenceimp`.`na_sequence_ID` AS `na_sequence_ID`,
     `nasequenceimp`.`strain_number` AS `strain_number`,
@@ -739,7 +740,7 @@ from `nasequenceimp`;
 --
 DROP TABLE IF EXISTS `geneFeature`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `geneFeature` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `geneFeature` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
@@ -784,7 +785,7 @@ where (`nafeatureimp`.`subclass_view` = 'gene');
 --
 DROP TABLE IF EXISTS `GO`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `GO` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `GO` AS
 select
     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -815,7 +816,7 @@ where (`proteininstancefeature`.`subclass_view` = 'GO');
 --
 -- DROP TABLE IF EXISTS `HmmPfam`;
 
--- CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `HmmPfam` AS
+-- CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `HmmPfam` AS
 -- select
 --     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
 --     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -841,7 +842,7 @@ where (`proteininstancefeature`.`subclass_view` = 'GO');
 --
 DROP TABLE IF EXISTS `nafeature`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `nafeature` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `nafeature` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
@@ -859,7 +860,7 @@ from `nafeatureimp` WITH CASCADED CHECK OPTION;
 --
 DROP TABLE IF EXISTS `nasequence`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `nasequence` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `nasequence` AS
 select
     `nasequenceimp`.`na_sequence_ID` AS `na_sequence_ID`,
     `nasequenceimp`.`strain_number` AS `strain_number`,
@@ -884,7 +885,7 @@ from `nasequenceimp`;
 --
 DROP TABLE IF EXISTS `ncRNA`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `ncRNA` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `ncRNA` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_ID`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_ID`,
@@ -916,7 +917,7 @@ where (`nafeatureimp`.`subclass_view` = 'ncRNA');
 --
 DROP TABLE IF EXISTS `polyA`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `polyA` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `polyA` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_ID`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_ID`,
@@ -948,7 +949,7 @@ where (`nafeatureimp`.`subclass_view` = 'polyA');
 --
 DROP TABLE IF EXISTS `ProfileScan`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `ProfileScan` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `ProfileScan` AS
 select
     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -973,7 +974,7 @@ where (`proteininstancefeature`.`subclass_view` = 'ProfileScan');
 --
 DROP TABLE IF EXISTS `promoter`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `promoter` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `promoter` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_ID`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_ID`,
@@ -1005,7 +1006,7 @@ where (`nafeatureimp`.`subclass_view` = 'promoter');
 --
 DROP TABLE IF EXISTS `repeats`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `repeats` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `repeats` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_ID`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_ID`,
@@ -1037,7 +1038,7 @@ where (`nafeatureimp`.`subclass_view` = 'REPEAT');
 --
 DROP TABLE IF EXISTS `rnatype`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `rnatype` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `rnatype` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
@@ -1071,7 +1072,7 @@ where (`nafeatureimp`.`subclass_view` = 'rnatype');
 --
 -- DROP TABLE IF EXISTS `ScanRegExp`;
 
--- CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `ScanRegExp` AS
+-- CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `ScanRegExp` AS
 -- select
 --     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
 --     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -1096,7 +1097,7 @@ where (`nafeatureimp`.`subclass_view` = 'rnatype');
 -- --
 -- DROP TABLE IF EXISTS `Seg`;
 
--- CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `Seg` AS
+-- CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `Seg` AS
 -- select
 --     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
 --     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -1121,7 +1122,7 @@ where (`nafeatureimp`.`subclass_view` = 'rnatype');
 --
 DROP TABLE IF EXISTS `seqvariation`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `seqvariation` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `seqvariation` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
@@ -1160,7 +1161,7 @@ where (`nafeatureimp`.`subclass_view` = 'seqvariation');
 --
 -- DROP TABLE IF EXISTS `SOURCE`;
 
--- CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `SOURCE` AS
+-- CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `SOURCE` AS
 -- select `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
 --     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
 --     `nafeatureimp`.`subclass_view` AS `subclass_view`,
@@ -1221,7 +1222,7 @@ where (`nafeatureimp`.`subclass_view` = 'seqvariation');
 --
 -- DROP TABLE IF EXISTS `SuperFamily`;
 
--- CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `SuperFamily` AS
+-- CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `SuperFamily` AS
 -- select
 --     `proteininstancefeature`.`protein_instance_feature_ID` AS `protein_instance_feature_id`,
 --     `proteininstancefeature`.`protein_instance_id` AS `protein_instance_id`,
@@ -1247,7 +1248,7 @@ where (`nafeatureimp`.`subclass_view` = 'seqvariation');
 --
 DROP TABLE IF EXISTS `transcript`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `transcript` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `transcript` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_id`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_id`,
@@ -1289,7 +1290,7 @@ where (subclass_view = 'Transcript' or subclass_view = 'mRNA');
 --
 DROP TABLE IF EXISTS `tRNA`;
 
-CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `tRNA` AS
+CREATE ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW `tRNA` AS
 select
     `nafeatureimp`.`na_feature_ID` AS `na_feature_ID`,
     `nafeatureimp`.`na_sequence_ID` AS `na_sequence_ID`,

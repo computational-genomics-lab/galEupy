@@ -1,6 +1,12 @@
-import re
 import logging
+import re
+from functools import cached_property
 _logger = logging.getLogger("galEupy.taxonomy")
+
+
+def like_prefix(text):
+    """ Return a LIKE pattern for names that start with the text, in which "%" and "_" have no special meaning """
+    return re.sub(r'([\\%_])', r'\\\1', text) + '%'
 
 
 class OrganismName:
@@ -65,10 +71,9 @@ class CommonOrganismInfo(OrganismName):
         OrganismName.__init__(self, org_name, org_version)
         self.db_sres = db_sres
 
-    @property
+    @cached_property
     def taxonomy_id_sres(self):
-        sql_query = f"SELECT ncbi_taxon_ID FROM taxon where TAXON_NAME = '{self.org_name}'"
-        data = self.db_sres.query_one(sql_query)
+        data = self.db_sres.query_one("SELECT ncbi_taxon_ID FROM taxon where TAXON_NAME = %s", (self.org_name,))
         if data is not None:
             taxonomy_id = data['ncbi_taxon_ID']
             if taxonomy_id is None:
@@ -77,8 +82,8 @@ class CommonOrganismInfo(OrganismName):
 
     def taxon_entries(self):
         _logger.info(f'Checking similar organism entries with {self.species}')
-        sql_query = f"SELECT ncbi_taxon_ID, taxon_name FROM taxon where TAXON_NAME like '{self.species}%'"
-        result = self.db_sres.query(sql_query)
+        sql_query = "SELECT ncbi_taxon_ID, taxon_name FROM taxon where TAXON_NAME like %s"
+        result = self.db_sres.query(sql_query, (like_prefix(self.species),))
         if len(result) > 0:
             result_str = "\n".join(f"{d['ncbi_taxon_ID']}\t{d['taxon_name']}" for d in result)
             _logger.info(f'Entries available:\nncbi_taxon_ID\ttaxon_name\n{result_str}')
@@ -87,8 +92,7 @@ class CommonOrganismInfo(OrganismName):
                 short_org_name = f'{self.org_arr[0]} {self.org_arr[1][0:2]}'
                 _logger.info(f'There is no entry with species name. Listing organisms with {short_org_name}')
 
-                sql_query = f"SELECT ncbi_taxon_ID, taxon_name FROM taxon where taxon_name like '{short_org_name}%'"
-                result = self.db_sres.query(sql_query)
+                result = self.db_sres.query(sql_query, (like_prefix(short_org_name),))
                 if len(result) > 0:
                     result_str = "\n".join(f"{d['ncbi_taxon_ID']}\t{d['taxon_name']}" for d in result)
                     _logger.info(f'Entries available: \nncbi_taxon_ID\ttaxon_name\n{result_str}')
@@ -98,11 +102,11 @@ class CommonOrganismInfo(OrganismName):
         return False
 
     def taxonomy_hierarchy(self):
-        query = f"""SELECT ncbi_taxon_ID, parent_ID, taxon_name, taxon_strain, `rank`  FROM taxon 
-        where taxon_name = '{self.org_name}'"""
+        query = """SELECT ncbi_taxon_ID, parent_ID, taxon_name, taxon_strain, `rank`  FROM taxon 
+        where taxon_name = %s"""
 
         taxonomy_dct = {}
-        result = self.db_sres.query(query)
+        result = self.db_sres.query(query, (self.org_name,))
         for i, value in enumerate(result):
             if value['rank'] in ["species", "subspecies", "strain"]:
                 taxonomy_dct['taxon_ID'] = value['ncbi_taxon_ID']
@@ -126,9 +130,9 @@ class CommonOrganismInfo(OrganismName):
         return taxonomy_dct
 
     def fetch_taxonomy_info_by_id(self, taxonomy_id):
-        child_query = f"""SELECT ncbi_taxon_ID, parent_ID, taxon_name, taxon_strain, `rank`  FROM taxon WHERE 
-        ncbi_taxon_ID = {taxonomy_id}"""
-        result = self.db_sres.query(child_query)
+        child_query = """SELECT ncbi_taxon_ID, parent_ID, taxon_name, taxon_strain, `rank`  FROM taxon WHERE 
+        ncbi_taxon_ID = %s"""
+        result = self.db_sres.query(child_query, (taxonomy_id,))
         for i, value in enumerate(result):
             return value['ncbi_taxon_ID'], value['parent_ID'], value['taxon_name'], value['rank']
 
@@ -141,8 +145,8 @@ class CommonOrganismInfo(OrganismName):
         if 'superkingdom' in taxonomy_dct:
             if taxonomy_dct['superkingdom'] == 'Bacteria':
                 organism_type = 'gram+'
-                query = f"select strain_type from gramstrain where organism like '%{self.org_name}%'"
-                result = self.db_sres.query_one(query)
+                query = "select strain_type from gramstrain where organism like %s"
+                result = self.db_sres.query_one(query, ('%' + like_prefix(self.org_name),))
                 if result is not None:
                     strain_type = result['strain_type']
                     if strain_type == 'Gram negative':
@@ -164,10 +168,10 @@ class DotsOrganism(OrganismName):
 
     @property
     def taxonomy_hierarchy_dots(self):
-        sql_query = f"select * from organism where taxon_name = '{self.org_name}' and strain_number = {self.org_version}"
+        sql_query = "select * from organism where taxon_name = %s and strain_number = %s"
         taxonomy_dct = {}
 
-        result = self.db_dots.query_one(sql_query)
+        result = self.db_dots.query_one(sql_query, (self.org_name, self.org_version))
         if result is not None:
             taxonomy_dct = result
         taxonomy_dct = NoneDict(taxonomy_dct)
@@ -186,73 +190,33 @@ class DotsOrganism(OrganismName):
         else:
             _logger.info(f"Deleting the organism records: \n\t\tOrganism name; {self.org_name}, strain_number: {self.org_version}")
 
-            sql_query_1 = f"""
-            DELETE nl FROM nalocation AS nl
-            INNER JOIN nafeatureimp AS nf ON nl.na_feature_ID = nf.na_feature_ID
-            INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
-            WHERE ns.taxon_ID = {taxonomy_id}
-            AND ns.strain_number = {self.org_version}
-            AND ns.sequence_type_ID != 1
-            """
-            self.db_dots.insert(sql_query_1)
-
-            sql_query_2 = F"""
-            DELETE p FROM protein AS p
-            INNER JOIN geneinstance AS gi ON p.gene_instance_ID = gi.gene_instance_ID
-            INNER JOIN nafeatureimp AS nf ON gi.na_feature_ID = nf.na_feature_ID
-            INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
-            WHERE ns.taxon_ID = {taxonomy_id} 
-            AND ns.strain_number = {self.org_version} 
-            AND ns.sequence_type_ID = 6
-            """
-            self.db_dots.insert(sql_query_2)
-
-            sql_query_3 = F"""
-            DELETE gi FROM geneinstance AS gi
-            INNER JOIN nafeatureimp AS nf ON gi.na_feature_ID = nf.na_feature_ID
-            INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
-            WHERE ns.taxon_ID = {taxonomy_id} 
-            AND ns.strain_number = {self.org_version}
-            """
-            self.db_dots.insert(sql_query_3)
-
-            sql_query_4 = f"""
-            DELETE nf FROM nafeatureimp AS nf
-            INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
-            WHERE ns.taxon_ID = {taxonomy_id}
-            AND ns.strain_number = {self.org_version}
-            """
-            self.db_dots.insert(sql_query_4)
-
-            sql_query_5 = F"""
-            DELETE ns FROM nasequenceimp AS ns 
-            WHERE ns.taxon_ID = {taxonomy_id} 
-            AND ns.strain_number = {self.org_version} 
-            AND ns.sequence_type_ID != 1
-            """
-            self.db_dots.insert(sql_query_5)
-
-            sql_query_6 = F"""
-            DELETE ns FROM nasequenceimp AS ns 
-            WHERE ns.taxon_ID = {taxonomy_id} 
-            AND ns.strain_number = {self.org_version}
-            """
-            self.db_dots.insert(sql_query_6)
-
-            #Step 5: Delete from organism
-            sql_query_7 = F"""
-            DELETE org FROM organism AS org 
-            WHERE org.taxon_ID = {taxonomy_id} 
-            AND org.strain_number = {self.org_version}
-            """
-            self.db_dots.insert(sql_query_7)
-
-            sql_query_8 = F"""
-            DELETE pi FROM proteininstancefeature AS pi 
-            WHERE pi.taxonomy_id = {taxonomy_id} 
-            AND pi.strain_number = {self.org_version}
-            """
-            self.db_dots.insert(sql_query_8)
+            organism_rows = "ns.taxon_ID = %s AND ns.strain_number = %s"
+            statements = [
+                f"""DELETE nl FROM nalocation AS nl
+                INNER JOIN nafeatureimp AS nf ON nl.na_feature_ID = nf.na_feature_ID
+                INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
+                WHERE {organism_rows}""",
+                f"""DELETE p FROM protein AS p
+                INNER JOIN geneinstance AS gi ON p.gene_instance_ID = gi.gene_instance_ID
+                INNER JOIN nafeatureimp AS nf ON gi.na_feature_ID = nf.na_feature_ID
+                INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
+                WHERE {organism_rows}""",
+                f"""DELETE gi FROM geneinstance AS gi
+                INNER JOIN nafeatureimp AS nf ON gi.na_feature_ID = nf.na_feature_ID
+                INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
+                WHERE {organism_rows}""",
+                f"""DELETE nf FROM nafeatureimp AS nf
+                INNER JOIN nasequenceimp AS ns ON nf.na_sequence_ID = ns.na_sequence_ID
+                WHERE {organism_rows}""",
+                # genes refer to their scaffold, so the scaffolds (sequence type 1) go last
+                f"DELETE ns FROM nasequenceimp AS ns WHERE {organism_rows} AND ns.sequence_type_ID != 1",
+                f"DELETE ns FROM nasequenceimp AS ns WHERE {organism_rows}",
+                "DELETE FROM organism WHERE taxon_ID = %s AND strain_number = %s",
+                "DELETE FROM proteininstancefeature WHERE taxonomy_id = %s AND strain_number = %s",
+            ]
+            with self.db_dots.upload_lock(), self.db_dots.transaction():
+                for statement in statements:
+                    self.db_dots.insert(statement, (taxonomy_id, self.org_version))
 
 
 
@@ -369,10 +333,14 @@ class Taxonomy(CommonOrganismInfo, DotsOrganism):
         family = taxonomy_dct['family']
         super_kingdom = taxonomy_dct['superkingdom']
 
-        query = f'''INSERT INTO organism(taxon_ID, taxon_name, species, strain, assembly_version, phylum, family, genus, orders, class, 
-        superkingdom, strain_number) VALUES ({taxonomy_id}, '{self.org_name}', '{self.species}', '{self.strain}', '{self.assembly_version}', '{phylum}',
-        '{family}', '{genus}', '{order}', '{class_name}', '{super_kingdom}', '{self.org_version}')'''
-        self.db_dots.insert(query)
+        if taxonomy_id is None:
+            raise ValueError(f"{self.org_name} isn't a species, subspecies or strain in the taxonomy table")
+
+        query = '''INSERT INTO organism(taxon_ID, taxon_name, species, strain, assembly_version, phylum, family, genus, orders, class, 
+        superkingdom, strain_number) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)'''
+        lineage = [str(name) for name in (phylum, family, genus, order, class_name, super_kingdom)]
+        self.db_dots.insert(query, (taxonomy_id, self.org_name, self.species, self.strain, self.assembly_version,
+                                    *lineage, self.org_version))
         _logger.info(" Organism Table update complete")
         return taxonomy_dct
 
@@ -386,9 +354,8 @@ class Taxonomy(CommonOrganismInfo, DotsOrganism):
             _logger.info(f'Organism: {self.org_name} strain number: {self.org_version}')
             taxonomy_id = self.taxonomy_id_sres
             if taxonomy_id:
-                sql_query = f"select * from organism where taxon_ID = {taxonomy_id} and strain_number = {self.org_version}"
-                row_count = self.db_dots.rowcount(sql_query)
-                if row_count == 1:
+                sql_query = "select 1 from organism where taxon_ID = %s and strain_number = %s limit 1"
+                if self.db_dots.query_one(sql_query, (taxonomy_id, self.org_version)):
                     _logger.info("Info: Organism Name and same strain number already exists")
                     return True
                 else:
@@ -397,9 +364,6 @@ class Taxonomy(CommonOrganismInfo, DotsOrganism):
             else:
                 _logger.info("Error: Please check the organism name")
                 return True
-
-    def organism_name_check(self):
-        sql_query = f"select * from organism where taxon_ID = {self.taxonomy_id} and strain_number = {self.org_version}"
 
     @property
     def organism_type(self):

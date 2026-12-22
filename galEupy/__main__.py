@@ -1,8 +1,8 @@
 import argparse
 import logging
-import pkg_resources
-from pathlib import Path
+import pymysql
 from .app import App, BaseApp, OrganismApp
+from .config_utility import DATA_PATH, ConfigError
 import sys
 
 def main():
@@ -10,8 +10,7 @@ def main():
     galEupy main command line
     """
 
-    default_data_path = pkg_resources.resource_filename('galEupy', 'data')
-    default_config_path = Path(default_data_path).joinpath('DefaultConfig')
+    default_config_path = DATA_PATH.joinpath('DefaultConfig')
 
     default_db_config = default_config_path.joinpath('database.ini')
     default_path_config = default_config_path.joinpath('path.ini')
@@ -39,12 +38,23 @@ def main():
                         help="verbose level: debug, info (default), warning, error")
     parser.add_argument('-log', '--log_file', type=str, help='log file')
     args = parser.parse_args()
+    logger = get_logger(args)
 
+    try:
+        if run(args, logger) is False:
+            sys.exit(1)
+    except (ConfigError, FileNotFoundError, RuntimeError, ValueError, pymysql.Error) as e:
+        logger.error(f"{type(e).__name__}: {e}")
+        logger.debug("Details:", exc_info=True)
+        sys.exit(1)
+
+
+def run(args, logger):
+    """ Run what the command line asks for. Returns False if an upload failed. """
     db_config_file = args.dbconfig
     path_config_file = args.pathconfig  # Still accessible internally
     org_config_file = args.orgconfig
 
-    logger = get_logger(args)
     logger.info(f"Command used: {' '.join(sys.argv)}")
     logger.debug("Start logging...")
     logger.debug(f"""Path for configuration files:
@@ -76,12 +86,14 @@ def main():
         app = App(db_config_file, path_config_file, org_config_file)
         app.upload_schema()
         if args.upload == 'all':
-            app.process_central_dogma_annotation()
+            if not app.process_central_dogma_annotation():
+                return False
             app.import_protein_annotation()
             logger.info("Table max ids after the upload")
             app.db_table_logs()
         elif args.upload == 'centraldogma':
-            app.process_central_dogma_annotation()
+            if not app.process_central_dogma_annotation():
+                return False
             logger.info("Table max ids after the upload")
             app.db_table_logs()
 
