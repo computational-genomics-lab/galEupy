@@ -88,6 +88,8 @@ class ModelGFFDict:
                     if 'protein_sequence' not in rna_dct:
                         merged_cds = merge_cds_list(self.sequence_dct[contig_id], location_list, strand)
                         protein_seq = translate(merged_cds)
+                        if protein_seq.endswith('_'):
+                            protein_seq = protein_seq[:-1]  # the stop codon isn't part of the protein
                         self.model_dct[contig_id]['gene'][gene_id][rna_type][rna_id]['protein_sequence'] = protein_seq
 
                 if 'exon' not in rna_dct:
@@ -160,51 +162,31 @@ def create_gal_model_dct(sequence_dct, gff_dct, blast_dct={}):
     return model_dct
 
 
+def sorted_segments(location_list):
+    """
+    Return the (start, end) of each segment as numbers, in the order of the sequence. The locations are text, and
+    sorted as text "1000" comes before "998".
+    """
+    return sorted((min(segment), max(segment)) for segment in
+                  ([int(location[0]), int(location[-1])] for location in location_list))
+
+
 def get_start_end_list(location_list, strand):
-    sorted_location_list = sorted(location_list)
-    start = sorted_location_list[0][0]
-    end = sorted_location_list[-1][-1]
-    location = [[start, end, strand]]
-    return location
+    segments = sorted_segments(location_list)
+    return [[segments[0][0], max(end for start, end in segments), strand]]
 
 
 def merge_cds_list(sequence, location_list, strand):
-    sorted_location_list = sorted(location_list)
-    segments = []
-    for location in sorted_location_list:
-        if len(location) == 1:
-            start_cds = int(location[0])-1
-            end_cds = int(location[0]) - 1
-        else:
-            start_cds = int(location[0])-1
-            end_cds = int(location[1])-1
-
-        if start_cds < end_cds:
-            segments.append(sequence[start_cds:end_cds])
-        else:
-            segments.append(sequence[end_cds:start_cds])
-    cds_sequence = ''.join(segments)
+    # locations count from 1 and include both ends
+    cds_sequence = ''.join([sequence[start - 1:end] for start, end in sorted_segments(location_list)])
     if strand == '-':
         cds_sequence = reverse_complement(cds_sequence)
-
     return cds_sequence
 
 
 def get_gene_sequence(sequence, location_list):
-
     start_location, end_location, strand = location_list[0]
-
-    start_location = int(start_location)-1
-    end_location = int(end_location)-1
-    if start_location < end_location:
-        gene_sequence = sequence[start_location:end_location]
-    else:
-        gene_sequence = sequence[end_location:start_location]
-
-    if strand == '-':
-        gene_sequence = reverse_complement(gene_sequence)
-
-    return gene_sequence, strand
+    return merge_cds_list(sequence, [[start_location, end_location]], strand), strand
 
 
 def fix_multiple_splicing_bugs(feature_data_dct):

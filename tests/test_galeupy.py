@@ -11,6 +11,7 @@ from galEupy.BioFile.gff_parser import ReadGFF3
 from galEupy.commondata import DownloadCommonData
 from galEupy.dbconnect import GuardedConnection, quote_identifier
 from galEupy.general_utility import (BaseCount, read_fasta_to_dictionary, reverse_complement, translate, tsv_escape)
+from galEupy.processing_utility import get_gene_sequence, get_start_end_list, merge_cds_list
 from galEupy.taxomony import DotsOrganism, like_prefix
 
 
@@ -134,10 +135,21 @@ def test_tsv_escape():
 
 def test_sequences():
     assert reverse_complement("AACGN") == "NCGTT"
+    assert reverse_complement("aacGn") == "nCgtt"
     assert translate("atgAAATAGNN") == "MK_"
-    assert translate("NNN") == "N"
+    assert translate("NNN") == "X"
     assert translate("") == ""
     assert BaseCount("AaTGNc").print_base_count() == "2\t1\t1\t1\t1"
+
+
+def test_gene_and_cds_sequences():
+    #           1..3 4..6 7..9 10..12
+    sequence = "ATG" "ggg" "AAA" "TAG"
+    assert get_gene_sequence(sequence, [["1", "12", "+"]]) == (sequence, "+")
+    # both ends are included, and 10 comes after 7
+    assert merge_cds_list(sequence, [["10", "12"], ["7", "9"], ["1", "3"]], "+") == "ATGAAATAG"
+    assert merge_cds_list(reverse_complement(sequence), [["1", "3"], ["4", "6"], ["10", "12"]], "-") == "ATGAAATAG"
+    assert get_start_end_list([["998", "999"], ["1000", "1200"]], "+") == [[998, 1200, "+"]]
 
 
 def test_fasta(tmp_path):

@@ -5,7 +5,7 @@ import logging
 _logger = logging.getLogger("galEupy.general_utility")
 
 
-_COMPLEMENT = str.maketrans('ACGT', 'TGCA')
+_COMPLEMENT = str.maketrans('ACGTacgt', 'TGCAtgca')  # lower case is a soft-masked repeat
 
 _CODON_TABLE = {
     'ATA': 'I', 'ATC': 'I', 'ATT': 'I', 'ATG': 'M',
@@ -48,7 +48,7 @@ def translate(dna_string):
     # Translate a given DNA sequence into protein
     dna_string = dna_string.upper()
     end = len(dna_string) - (len(dna_string) % 3)
-    return "".join([_CODON_TABLE.get(dna_string[i:i + 3], "N") for i in range(0, end, 3)])
+    return "".join([_CODON_TABLE.get(dna_string[i:i + 3], "X") for i in range(0, end, 3)])
 
 
 def read_fasta_to_dictionary(genome_file):
