@@ -7,7 +7,6 @@ import csv
 from .directory_utility import ProteinAnnotationFiles
 from .general_utility import tsv_escape
 # import time
-import pprint
 
 
 # _logger = logging.getLogger("galEupy.protein_annotation_utility")
@@ -28,8 +27,8 @@ SELECT gi.gene_instance_ID, mrna.name AS mrna_name, cds.name AS cds_name,
  p.name AS protein_name FROM nasequenceimp na JOIN nafeatureimp mrna
  ON mrna.na_sequence_ID = na.na_sequence_ID AND
  mrna.feature_type = 'mRNA' JOIN geneinstance gi ON
-   gi.na_feature_ID = mrna.na_feature_ID JOIN nafeatureimp
-   cds ON cds.na_sequence_ID = na.na_sequence_ID AND
+   gi.na_feature_ID = mrna.na_feature_ID LEFT JOIN nafeatureimp
+   cds ON cds.parent_ID = mrna.na_feature_ID AND
    cds.feature_type = 'cds' JOIN protein p ON
      p.gene_instance_ID = gi.gene_instance_ID WHERE
      na.taxon_ID = %s AND na.strain_number = %s
@@ -47,9 +46,10 @@ SELECT gi.gene_instance_ID, mrna.name AS mrna_name, cds.name AS cds_name,
             # 2) map the CDS accession (NP_… / XP_…)
             #transcript_name_dct[row['cds_name']]  = gid
             cds = row['cds_name']           # e.g. "cds-NP_596862.1"
-            transcript_name_dct[cds] = gid
-            if cds.startswith('cds-'):
-                transcript_name_dct[cds[len('cds-'):]] = gid
+            if cds:
+                transcript_name_dct[cds] = gid
+                if cds.startswith('cds-'):
+                    transcript_name_dct[cds[len('cds-'):]] = gid
 
             # 3) map the protein table’s `p.name` too, in case it differs
             transcript_name_dct[row['protein_name']] = gid
@@ -94,7 +94,7 @@ SELECT gi.gene_instance_ID, mrna.name AS mrna_name, cds.name AS cds_name,
     def find_transcript_entry(self, transcript_name):
         pid = self._transcript_map_dct.get(transcript_name)
         if pid is None:
-            _logger.error(f"Could not find transcript entry for '{transcript_name}'")
+            _logger.debug(f"Could not find transcript entry for '{transcript_name}'")
         return pid
 
 class BaseProteinAnnotations(ProteinAnnotationFiles, TableStatusID):
@@ -151,6 +151,8 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
             # eggNOG-mapper doesn't quote, so a quote is part of the text
             reader = csv.reader(file, delimiter='\t', quoting=csv.QUOTE_NONE)
             header_indices = {}
+            not_found = 0
+            found = 0
 
             def field(field_name):
                 index = header_indices.get(field_name)
@@ -169,6 +171,10 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
 
                 if header_indices:
                     protein_instance_id = self.find_transcript_entry(row[0])
+                    if protein_instance_id is None:
+                        not_found += 1
+                        continue
+                    found += 1
                     feature_name = "EGGNOG"
                     subclass_dct = {}
 
@@ -194,6 +200,10 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
                         columns_data = mapping_list + data_list
                         eggnog_write_fh.write("\t".join(map(tsv_escape, columns_data)) + '\n')
 
+        if not_found:
+            if not found:
+                raise ValueError(f"None of the proteins in {parsed_file} are in the database")
+            _logger.warning(f"{not_found} proteins of the eggNOG file aren't in the database, so they were left out")
         _logger.info("Parsing EGGNOG data: Complete")
 
 
@@ -205,4 +215,7 @@ class ProteinAnnotations(BaseProteinAnnotations, TranscriptMap):
                     'domain_name', 'prediction_id', 'go_id',
                     'text1', 'text2', 'text3', 'text4', 'text5', 'text6', 'text7', 'text8', 'text9']
 
+        # Uploading the annotation again replaces it
+        self.db_conn.insert("DELETE FROM proteininstancefeature WHERE taxonomy_id = %s AND strain_number = %s "
+                            "AND feature_name = 'EGGNOG'", (self.taxonomy_id, self.org_version))
         self.db_conn.load_file('proteininstancefeature', self.eggnog, column_list)

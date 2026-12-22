@@ -1,3 +1,4 @@
+import re
 import tempfile
 import logging
 from .dbconnect import DatabaseCreate, Database
@@ -102,6 +103,30 @@ class UploadSchema(DefaultSchemaPath, DatabaseConfig):
         # shared_data.upload_go_term()
         shared_data.upload_gram_strain()
         """
+
+    def upgrade_database(self):
+        """
+        Bring a database made by an older galEupy up to date: columns that cut long values, missing indexes, and
+        views that run with the rights of root. It can be run again. The organisms aren't changed.
+        """
+        db = self.db_connection
+        schema = self.schema_path.read_text()
+        text_columns = ', '.join(f"MODIFY {column} TEXT" for column in ['go_id'] + [f'text{i}' for i in range(1, 10)])
+        with db.transaction():
+            # Older rows have empty dates (0000-00-00), which the default mode refuses when a table is changed
+            db.insert("SET SESSION sql_mode = ''")
+            db.insert("ALTER TABLE nasequenceimp MODIFY sequence LONGTEXT")
+            db.insert("ALTER TABLE protein MODIFY sequence MEDIUMTEXT NOT NULL")
+            db.insert(f"ALTER TABLE proteininstancefeature {text_columns}")
+            for table, index, columns in (('taxon', 'taxon_name', 'taxon_name'),
+                                          ('proteininstancefeature', 'proteininstancefeature_organism',
+                                           'taxonomy_id, strain_number')):
+                if not db.query(f"SHOW INDEX FROM {table} WHERE Key_name = %s", (index,)):
+                    db.insert(f"ALTER TABLE {table} ADD INDEX {index} ({columns})")
+            for view in re.findall(r"^CREATE (ALGORITHM=UNDEFINED SQL SECURITY INVOKER VIEW .*?);", schema,
+                                   re.DOTALL | re.MULTILINE):
+                db.insert(f"CREATE OR REPLACE {view}")
+        _logger.info(f"The database {self.db_name} is up to date")
 
     @staticmethod
     def upload_schema_lines(filename, db):

@@ -56,7 +56,8 @@ class GuardedConnection(pymysql.connections.Connection):
 def server_message(cursor):
     """ Return the server's summary of the last statement """
     message = getattr(cursor._result, 'message', None) or b''
-    return message.decode('utf-8', 'replace') if isinstance(message, bytes) else str(message)
+    message = message.decode("utf-8", "replace") if isinstance(message, bytes) else str(message)
+    return message[message.find("Records"):] if "Records" in message else message
 
 
 class BaseDatabase:
@@ -199,9 +200,9 @@ class Database(BaseDatabase):
             _logger.error("Error {}".format(e))
             self.connection.rollback()
 
-    def load_file(self, table, path, columns=(), separator='\t', optionally_enclosed=True):
+    def load_file(self, table, path, columns=(), separator='\t', optionally_enclosed=True, complete=True):
         """
-        Load a delimited text file into a table with LOAD DATA LOCAL.
+        Load a delimited text file into a table with LOAD DATA LOCAL. If complete, every row has to be stored in full.
         """
         path = str(path)
         column_sql = f"({', '.join(quote_identifier(column) for column in columns)})" if columns else ""
@@ -211,11 +212,24 @@ class Database(BaseDatabase):
         self.connection.allowed_infile = path
         try:
             rows = self.insert(query, (path, separator))
+            if complete:
+                self.check_load(table)
         finally:
             self.connection.allowed_infile = None
-        # e.g. "Records: 10  Deleted: 0  Skipped: 1  Warnings: 1": LOCAL skips rows that don't fit, without an error
-        _logger.debug(f"{table}: loaded {rows} rows from {path}. {server_message(self.cursor)}")
+        _logger.debug(f"{table}: loaded {rows} rows from {path}")
         return rows
+
+    def check_load(self, table):
+        """
+        LOAD DATA LOCAL skips a row that doesn't fit and shortens text that is too long, both without an error
+        """
+        summary = server_message(self.cursor)
+        counts = {name: int(count) for name, count in re.findall(r"(\w+): (\d+)", summary)}
+        if counts.get('Skipped') or counts.get('Warnings'):
+            self.cursor.execute("SHOW WARNINGS LIMIT 3")
+            details = '; '.join(row[2] for row in self.cursor.fetchall())
+            raise ValueError(f"The database didn't store everything in {table} ({summary}): {details}. If an older "
+                             f"galEupy made this database, run galEupy with -upgrade_db first.")
 
     def query(self, query, args=None):
         try:

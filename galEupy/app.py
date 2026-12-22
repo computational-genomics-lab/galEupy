@@ -5,7 +5,7 @@ from .config_utility import ConfigFileHandler, DatabaseConfig, OrganismConf
 from .dbconnect import check_db_connection, Database, DatabaseCreate
 from .dbschema import database_schema, UploadSchema
 from .BioFile import genbank_parser
-from .processing_utility import fix_multiple_splicing_bugs, ModelGFFDict, AnnotationData
+from .processing_utility import ModelGFFDict, AnnotationData
 from .taxomony import Taxonomy, DotsOrganism
 from .dbtable_utility import TableStatusID, UploadTableData
 from .process_tables import TableProcessUtility
@@ -49,6 +49,14 @@ class BaseApp(DatabaseConfig):
         else:
             _logger.debug('Database Schema is missing')
             return False
+
+    def upgrade_database(self):
+        schema = UploadSchema(self.db_config_file)
+        if not schema.check_schema_existence():
+            _logger.error(f"There is no galEupy database {self.db_name} on {self.host}")
+            return False
+        schema.upgrade_database()
+        return True
 
     def db_table_log(self):
 
@@ -299,9 +307,7 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
             with genbank_parser.open_input_file(file_path) as file_handler:
                 (feature_dct, sequence_dct) = genbank_parser.get_data(file_handler)
 
-            feature_dct = fix_multiple_splicing_bugs(feature_dct)
-            model_gff_obj = ModelGFFDict(sequence_dct, feature_dct)
-            model_gff_dct = model_gff_obj.create_model_dct()
+            feature_dct = ModelGFFDict(sequence_dct, feature_dct).create_model_dct()
 
             # (sequence_dct, feature_dct) = process_type1_data(org_config)
             self.minimal_annotation_data(sequence_dct, feature_dct)
@@ -321,7 +327,7 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
 
         annotation_obj = AnnotationData(self.org_config)
         feature_dct = annotation_obj.prepare_gal_model()
-        fasta_contigs = list(annotation_obj.sequence_dct.keys())
+        fasta_contigs = annotation_obj.sequence_dct.keys()
         gff_contigs = list(feature_dct.keys())
         contig_names_compare = self.compare_contig_names(fasta_contigs, gff_contigs)
         if contig_names_compare:
@@ -336,31 +342,15 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
     @staticmethod
     def compare_contig_names(fasta_contigs, gff_contigs):
         """
-        Compare two lists of contig names from FASTA and GFF files to find common entries.
-
-        This method identifies and logs the number of contigs that are common between
-        the provided FASTA and GFF file contig lists. If no common contigs are found,
-        an error is logged, and the method returns False. If common contigs exist,
-        the method logs the count and details at the debug level and returns True.
-
-        Args:
-            fasta_contigs (list): List of contig names extracted from the FASTA file.
-            gff_contigs (list): List of contig names extracted from the GFF file.
-
-        Returns:
-            bool: True if common contigs are found, False otherwise.
-
-        Logs:
-            - Error if no common contigs are found.
-            - Debug information about the number of common contigs and the sizes
-            of the provided FASTA and GFF lists.
+        Check that every sequence that has features in the GFF file is in the FASTA file. The features of a missing
+        one would be lost.
         """
-       
-        common_contigs = list(set(fasta_contigs) & set(gff_contigs))
-        if len(common_contigs) == 0:
-            _logger.error(f"There is no common contigs:\n\t FASTA file: {len(fasta_contigs)}, GFF file: {len(gff_contigs)}")
+        missing = [contig for contig in gff_contigs if contig not in fasta_contigs]
+        if missing or not gff_contigs:
+            _logger.error(f"{len(missing)} of the {len(gff_contigs)} sequences with genes in the GFF file aren't in the "
+                          f"FASTA file, so nothing is stored. The first ones: {', '.join(missing[:5])}")
             return False
-        _logger.debug(f"There are {len(common_contigs)} common contigs between FASTA and GFF file.\n\t FASTA file: {len(fasta_contigs)}, GFF file: {len(gff_contigs)}")
+        _logger.debug(f"FASTA file: {len(fasta_contigs)} sequences, {len(gff_contigs)} of them with features")
         return True
 
     def minimal_annotation_data(self, sequence_dct, feature_dct):
@@ -381,9 +371,9 @@ class CentralDogmaAnnotator(AnnotationCategory, Taxonomy, TableStatusID):
                 scaffold_na_sequence_id = gal_table.NaSequenceId
                 gal_table.NaSequenceId += 1
                 for feature, scaffold_feature_dct in scaffold_dct.items():
-                    if feature == 'gene':
+                    if feature in ('gene', 'pseudogene'):
                         for gene_id, gene_dct in scaffold_feature_dct.items():
-                            gal_table.process_gff_gene_data(scaffold, gene_id, gene_dct, scaffold_na_sequence_id)
+                            gal_table.process_gff_gene_data(scaffold, gene_id, gene_dct, scaffold_na_sequence_id, feature)
                             gal_table.NaSequenceId += 1
                     elif feature == 'repeat_region':
                         gal_table.process_repeat_data(feature, scaffold_feature_dct, scaffold_na_sequence_id)

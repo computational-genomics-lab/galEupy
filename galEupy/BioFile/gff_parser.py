@@ -1,8 +1,11 @@
-import re
-from collections import defaultdict, OrderedDict
-from functools import cached_property
 import logging
+import re
+from collections import Counter
+from urllib.parse import unquote
+from .gene_model import add_segments, new_gene, not_loaded_warning
 _logger = logging.getLogger("galEupy.BioFile.gff_parser")
+
+RNA_TYPES = {'mrna': 'mRNA', 'trna': 'tRNA', 'rrna': 'rRNA'}  # other types are stored as they are written
 
 
 def contig_name(column):
@@ -11,22 +14,19 @@ def contig_name(column):
     return match_obj.group(1) if match_obj else column
 
 
-def dct_structure():
-    return defaultdict(dct_structure)
-
-
 class ReadGFF3:
     def __init__(self, gff_file):
         self.gff_file = gff_file
-        self.pseudo_gene_id_dct = dct_structure()
+        self.dct = {}
+        self.genes = {}      # (contig, gene ID): gene
+        self.rnas = {}       # (contig, RNA ID): (RNA, gene ID, gene)
+        self.not_loaded = Counter()
 
     def reader(self):
         """
-            This function takes gff file as input and return a dictionary of the gff file
+            This function takes gff file as input and return a dictionary of the gff file (see gene_model.py)
         """
-        dct = dct_structure()
-        gene_id_dct = dct_structure()
-        
+        rna_lines, segment_lines = [], []
         with open(self.gff_file, 'r', encoding="utf-8") as read_fh:
             for line in read_fh:
                 if line.startswith('#'):
@@ -37,202 +37,125 @@ class ReadGFF3:
 
                 feature_type = cols[2].lower()
                 if feature_type in ('gene', 'pseudogene'):
-                    dct = self.process_gene_line(dct, cols)
-                elif feature_type in ('mrna', 'rrna', 'trna'):
-                    dct, gene_id_dct = self.process_rna_features(dct, cols, gene_id_dct)
-                elif feature_type == 'transcript':
-                    dct, gene_id_dct = self.process_augustus_transcript_line(dct, cols, gene_id_dct)
-                elif feature_type == 'cds':
-                    self.process_cds_line(dct, cols, gene_id_dct)
-                elif feature_type == 'exon':
-                    self.process_exon_line(dct, cols, gene_id_dct)
+                    self.process_gene_line(feature_type, cols)
+                elif feature_type.endswith(('rna', 'transcript')):
+                    rna_lines.append(cols)
+                elif feature_type in ('cds', 'exon'):
+                    segment_lines.append((feature_type, cols))
+                elif feature_type == 'repeat_region':
+                    repeats = self.contig(cols).setdefault(feature_type, {'location': []})
+                    repeats['location'].append([int(cols[3]), int(cols[4]), cols[6]])
+                else:
+                    self.not_loaded[cols[2]] += 1
 
-        return dct
+        # A child can come before its parent in the file
+        self.process_rna_lines(rna_lines)
+        for feature_type, cols in segment_lines:
+            self.process_segment_line(feature_type, cols)
 
-    def process_cds_line(self, dct, cols, gene_id_dct):
-        gff_line_obj = ParseGffLine(cols)
-        source = contig_name(cols[0])
-        super_parent_id, parent_id = gff_line_obj.get_super_parent_id(gene_id_dct, source)
-        attribute_dct = gff_line_obj.attribute_dct  # Get parsed attributes
+        for rna_dct, gene_id, gene_dct in self.rnas.values():
+            if 'cds' in rna_dct:
+                rna_dct['type'] = 'mRNA'  # AUGUSTUS calls it a transcript
+        not_loaded_warning(_logger, self.not_loaded)
+        return self.dct
 
-        # Extract CDS-specific attributes
-        cds_id = attribute_dct.get('id', None)
-        protein_id = attribute_dct.get('protein_id', None)
+    def contig(self, cols):
+        return self.dct.setdefault(contig_name(cols[0]), {'gene': {}, 'pseudogene': {}})
 
-        location_list = [cols[3], cols[4]]
-
-        # Determine the correct gene type (pseudogene or regular gene)
-        gene_type = 'pseudogene' if super_parent_id in dct[source]['pseudogene'] else 'gene'
-
-        # Access the mRNA entry, creating 'cds' and 'location' if necessary
-        mrna_entry = dct[source][gene_type][super_parent_id]['mrna'][parent_id]
-
-        #Initialise cds entry if missing
-        if 'cds' not in mrna_entry:
-            mrna_entry['cds'] = {
-                'ID': cds_id,
-                'protein_id': protein_id,
-                'location': []}
-
-        else :
-            mrna_entry['cds']['ID'] = cds_id or mrna_entry['cds'].get('ID')
-            mrna_entry['cds']['protein_id'] = protein_id or mrna_entry['cds'].get('protein_id')
-
-        # Append the CDS location
-        #try: NO MORE TRY
-        mrna_entry['cds']['location'].append(location_list)
-        # except AttributeError:
-        #     # In case 'location' exists but isn't a list
-        #     mrna_entry['cds']['location'] = [location_list]
-
-    def process_exon_line(self, dct, cols, gene_id_dct):
-        gff_line_obj = ParseGffLine(cols)
-        source = contig_name(cols[0])
-        super_parent_id, parent_id = gff_line_obj.get_super_parent_id(gene_id_dct, source)
-        attribute_dct = gff_line_obj.attribute_dct  # Get parsed attributes
-
-        # Extract exon-specific attributes
-        exon_id = attribute_dct.get('id', None)
-        protein_id = None  # Exons don't directly have protein_id, but we can get it from the parent mRNA
-
-        location_str = [cols[3], cols[4]]
-
-        if super_parent_id is not None and parent_id is not None:
-            rna_type = gff_line_obj.id_to_rna_type(gene_id_dct, source, parent_id)
-
-            # Determine gene type (pseudogene or regular)
-            gene_type = 'pseudogene' if super_parent_id in self.pseudo_gene_id_dct else 'gene'
-
-            # Access the mRNA entry
-            mrna_entry = dct[source][gene_type][super_parent_id][rna_type][parent_id]
-
-            # Initialize exon entry if missing
-            if 'exon' not in mrna_entry:
-                mrna_entry['exon'] = {
-                    'ID': exon_id,
-                    'protein_id': mrna_entry.get('product', None),  # Optional: Inherit protein_id from mRNA
-                    'location': []
-                }
-            else:
-                # Update fields if they were missing
-                mrna_entry['exon']['ID'] = exon_id or mrna_entry['exon'].get('ID')
-
-            # Append location
-            mrna_entry['exon']['location'].append(location_str)
-
-    def process_gene_line(self, dct, cols):
+    def process_gene_line(self, feature_type, cols):
         attribute_dct = parse_single_feature_line(cols[8])
-
-        gff_attribute = GffAttribute()
         if not attribute_dct:
             gene_id = cols[8]
-        elif gff_attribute.id in attribute_dct:
-            gene_id = attribute_dct[gff_attribute.id]
+        elif attribute_dct.get('id'):
+            gene_id = attribute_dct['id']
         else:
-            raise Exception('Please check your Gff file')
+            raise ValueError(f"Please check your Gff file: this gene has no ID: {cols[8]}")
 
-        source = contig_name(cols[0])
+        if attribute_dct.get('pseudo') == 'true' or 'pseudogene' in attribute_dct:
+            feature_type = 'pseudogene'
+        # A gene on several lines has the location of the first one
+        key = (contig_name(cols[0]), gene_id)
+        if key not in self.genes:
+            self.genes[key] = new_gene([int(cols[3]), int(cols[4]), cols[6]])
+            self.contig(cols)[feature_type][gene_id] = self.genes[key]
 
-        gene_feature = "gene"
-        if cols[2].lower() in ['pseudogene']:
-            gene_feature = 'pseudogene'
-            self.pseudo_gene_id_dct[gene_id] = gene_feature
-            
-        location_str = [cols[3], cols[4], cols[6]]
-        try:
-            dct[source][gene_feature][gene_id]['location'].append(location_str)
-        except AttributeError:
-            dct[source][gene_feature][gene_id]['location'] = [location_str]
+    def process_rna_lines(self, rna_lines):
+        # An RNA can be made from another one, such as a miRNA from its primary transcript
+        while rna_lines:
+            waiting = []
+            for cols in rna_lines:
+                attribute_dct = parse_single_feature_line(cols[8])
+                if attribute_dct:
+                    rna_id, parents = attribute_dct.get('id'), attribute_dct.get('parent')
+                else:
+                    rna_id, parents = cols[8], cols[8].split('.')[0]  # AUGUSTUS: "g1.t1"
+                if not rna_id or not parents or not self.add_rna(cols, rna_id, parents.split(','), attribute_dct):
+                    waiting.append(cols)
+            if len(waiting) == len(rna_lines):
+                for cols in waiting:
+                    self.not_loaded[f"{cols[2]} without a gene"] += 1
+                break
+            rna_lines = waiting
 
-        return dct
-
-    def process_rna_features(self, dct, cols, gene_id_dct):
-        contig = cols[0]
-        rna_type = cols[2].lower()
-
-        attribute_dct = parse_single_feature_line(cols[8])
-
-        gff_attribute = GffAttribute()
-        rna_id = None
-        if gff_attribute.id in attribute_dct:
-            rna_id = attribute_dct[gff_attribute.id]
-
-        if gff_attribute.parent in attribute_dct and rna_id:
-            gene_id = attribute_dct[gff_attribute.parent]
-            gene_id_dct[contig][rna_id] = {'ID': gene_id, 'FeatureType':rna_type}
-
-            location_str = [cols[3], cols[4], cols[6]]
-            if gene_id in self.pseudo_gene_id_dct:
-                try:
-                    dct[contig]['pseudogene'][gene_id][rna_type][rna_id]['location'].append(location_str)
-                except AttributeError:
-                    dct[contig]['pseudogene'][gene_id][rna_type][rna_id]['location'] = [location_str]
-                if gff_attribute.product in attribute_dct:
-                    dct[contig]['pseudogene'][gene_id][rna_type][rna_id]['product'] = attribute_dct[gff_attribute.product]
+    def add_rna(self, cols, rna_id, parents, attribute_dct):
+        contig = contig_name(cols[0])
+        for parent in parents:
+            if (contig, parent) in self.genes:
+                gene_id, gene_dct = parent, self.genes[contig, parent]
+            elif (contig, parent) in self.rnas:
+                _, gene_id, gene_dct = self.rnas[contig, parent]
             else:
-                try:
-                    dct[contig]['gene'][gene_id][rna_type][rna_id]['location'].append(location_str)
-                except AttributeError:
-                    dct[contig]['gene'][gene_id][rna_type][rna_id]['location'] = [location_str]
+                continue
+            if (contig, rna_id) not in self.rnas:
+                rna_dct = {'type': RNA_TYPES.get(cols[2].lower(), cols[2]), 'location': [[int(cols[3]), int(cols[4])]]}
+                if attribute_dct.get('product'):
+                    rna_dct['product'] = unquote(attribute_dct['product'])
+                gene_dct['rna'][rna_id] = rna_dct
+                self.rnas[contig, rna_id] = (rna_dct, gene_id, gene_dct)
+            return True
+        return False
 
-                    if gff_attribute.product in attribute_dct:
-                        dct[contig]['gene'][gene_id][rna_type][rna_id]['product'] = attribute_dct[gff_attribute.product]
-        return dct, gene_id_dct
-    
-    def process_augustus_transcript_line(self, dct, tmp, gene_id_dct):
-        attribute_dct = parse_single_feature_line(tmp[8])
-        source = tmp[0]
-        if not attribute_dct:
-            arr = tmp[8].split('.')
-            gene_id = arr[0]
-            rna_id = tmp[8]
-            gene_id_dct[source][tmp[8]] = arr[0]
-            try:
-                dct[source]['gene'][gene_id]['mrna'][rna_id]['location'].append([tmp[3], tmp[4]])
-            except AttributeError:
-                dct[source]['gene'][gene_id]['mrna'][rna_id]['location'] = [[tmp[3], tmp[4]]]
-        else:
-            dct, gene_id_dct = self.process_rna_features(dct, tmp, gene_id_dct)
+    def process_segment_line(self, feature_type, cols):
+        attribute_dct = parse_single_feature_line(cols[8])
+        contig = contig_name(cols[0])
+        parents = attribute_dct.get('parent') or attribute_dct.get('transcript_id') or ''
+        found = False
+        for parent in parents.split(','):
+            if (contig, parent) in self.rnas:
+                parent_dct = self.rnas[contig, parent][0]
+            elif (contig, parent) in self.genes:
+                parent_dct = self.genes[contig, parent]
+                if feature_type == 'cds':
+                    parent_dct = self.rna_of_cds(contig, parent, attribute_dct)
+            else:
+                continue
+            found = True
 
-        return dct, gene_id_dct
+            phase = int(cols[7]) if cols[7] in ('0', '1', '2') else 0
+            entry = add_segments(parent_dct, feature_type, attribute_dct.get('id'), [cols[3:5]], phase)
+            if feature_type == 'cds':
+                entry['transl_table'] = attribute_dct.get('transl_table') or entry.get('transl_table')
+                entry['partial'] = entry.get('partial') or attribute_dct.get('partial') == 'true'
+        if not found:
+            self.not_loaded[f"{cols[2]} without a gene or RNA"] += 1
 
-    
-class GffAttribute:
-    product = 'product'
-    id = 'id'
-    parent = 'parent'
-
-
-class ParseGffLine:
-    def __init__(self, gff_line):
-        self.line_cols = gff_line
-
-    @cached_property
-    def attribute_dct(self):
-        return parse_single_feature_line(self.line_cols[8])
-
-    def get_super_parent_id(self, gene_id_dct, contig):
-        """If its exon: 
-            parent is rna
-            superparent is gene 
+    def rna_of_cds(self, contig, gene_id, attribute_dct):
         """
-        attribute_dct = self.attribute_dct
-
-        super_parent_id, parent_id = None, None
-        if 'parent' in attribute_dct:
-            parent_id = attribute_dct['parent']
-            if parent_id in gene_id_dct[contig]:
-                super_parent_id = gene_id_dct[contig][parent_id]['ID']
-        elif 'transcript_id' in attribute_dct:
-            parent_id = attribute_dct['transcript_id']
-            super_parent_id = attribute_dct['gene_id']
-
-        return super_parent_id, parent_id
-
-    def id_to_rna_type(self, gene_id_dct, contig, rna_id):
-        
-        rna_type = gene_id_dct[contig][rna_id]['FeatureType']
-        return rna_type
+        In files of bacteria and organelles, a CDS belongs directly to its gene. Its mRNA gets the name that it has
+        in a GenBank file. A gene can have several of them.
+        """
+        gene_dct = self.genes[contig, gene_id]
+        cds_id = attribute_dct.get('id')
+        rna_id = f'{gene_id}-mRNA'
+        rna_dct = gene_dct['rna'].get(rna_id)
+        if rna_dct and rna_dct['cds']['ID'] != cds_id:
+            rna_id = f'{gene_id}-mRNA-{cds_id}'
+            rna_dct = gene_dct['rna'].get(rna_id)
+        if rna_dct is None:
+            rna_dct = gene_dct['rna'][rna_id] = {'type': 'mRNA'}
+            if attribute_dct.get('product'):
+                rna_dct['product'] = unquote(attribute_dct['product'])
+        return rna_dct
 
 
 def parse_single_feature_line(attribute_string):
@@ -249,34 +172,10 @@ def parse_single_feature_line(attribute_string):
             elif len(sub_attributes) == 2:
                 attributes[sub_attributes[0].lower()] = sub_attributes[1]
             else:
-                attributes[sub_attributes[0].lower()] = " ".join(sub_attributes[1:])
+                attributes[sub_attributes[0].lower()] = "=".join(sub_attributes[1:])
         elif " " in key_value_pair:
             key_value_pair = key_value_pair.strip()
             key, val = key_value_pair.split(" ", maxsplit=1)
             val = val.strip('"')
             attributes[key.lower()] = val
     return attributes
-
-
-def make_custom_order(dct):
-    sort_order = ['gene', 'mrna', 'cds', 'exon']
-
-    all_sites_ordered = OrderedDict(OrderedDict(sorted(dct.items(), key=lambda i: sort_order.index(i[0]))))
-    return all_sites_ordered
-
-
-def make_custom_sort(orders):
-    orders = [{k: -i for (i, k) in enumerate(reversed(order), 1)} for order in orders]
-
-    def process(stuff):
-        if isinstance(stuff, dict):
-            l = [(k, process(v)) for (k, v) in stuff.items()]
-            keys = set(stuff)
-            for order in orders:
-                if keys.issuperset(order):
-                    return OrderedDict(sorted(l, key=lambda x: order.get(x[0], 0)))
-            return OrderedDict(sorted(l))
-        if isinstance(stuff, list):
-            return [process(x) for x in stuff]
-        return stuff
-    return process

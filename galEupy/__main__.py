@@ -33,6 +33,9 @@ def main():
     parser.add_argument("-remove_db", "--remove_db", type=str2bool, nargs='?', const=True, default=False,
                         help='Removes the entire GAL related databases')
 
+    parser.add_argument("-upgrade_db", "--upgrade_db", action='store_true',
+                        help='Brings a database made by an older galEupy up to date')
+
     parser.add_argument('-v', '--verbose', type=str, default="info",
                         choices=["none", "debug", "info", "warning", "error", "d", "e", "i", "w"],
                         help="verbose level: debug, info (default), warning, error")
@@ -71,6 +74,9 @@ def run(args, logger):
         base_app_obj = BaseApp(db_config_file)
         if base_app_obj.db_status:
             base_app_obj.drop_databases()
+
+    elif args.upgrade_db:
+        return BaseApp(db_config_file).upgrade_database()
 
     elif args.org_info:
         org_app_obj = OrganismApp(db_config_file, org_config_file)

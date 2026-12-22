@@ -69,7 +69,7 @@ class UploadCommonData(DefaultSharedData):
             return False
         _logger.debug(f"Upload shared data: {table}")
         with self.db_sres.transaction():
-            self.db_sres.load_file(table, path, columns, **file_format)
+            self.db_sres.load_file(table, path, columns, complete=False, **file_format)
         return True
 
     def upload_genetic_code(self):

@@ -2,15 +2,21 @@
 **Genomic Analysis and Loading (GAL) Module**  
 *A Python tool for batch processing and managing genomic data in MySQL databases*
 
+> **galEupy is a legacy tool.** It is kept for the databases and portals that already use it, and gets corrections
+> only. For new work, use its successor, [cgload](https://github.com/computational-genomics-lab/cgload): it needs no
+> database server, checks that every feature of a file reached the database, and has a genome portal built in.
+
 
 ## Table of Contents
 1. [Installation](#installation)
 2. [Configuration](#configuration)
 3. [Basic Usage](#basic-usage)
 4. [Batch Upload Pipeline](#batch-upload-pipeline)
+5. [Upgrading from 1.0](#upgrading)
 6. [Test Dataset](#test-dataset)
 7. [Web Application Setup](#web-application-setup)
 8. [Troubleshooting](#troubleshooting)
+9. [Known limitations](#known-limitations)
 
 ## Installation <a name="installation"></a>
 
@@ -72,12 +78,13 @@ Use the CLI with -db flag to specify configuration:
 |galEupy -db database.ini -info	|Check database status|
 |galEupy -db database.ini -remove_org	-org organism.ini|Remove specific organism|
 |galEupy -db database.ini -remove_db	|WARNING: Wipe entire database|
+|galEupy -db database.ini -upgrade_db	|Bring a database made by galEupy 1.0 up to date|
 
 An organism is stored completely or not at all: if an upload fails, galEupy says why, exits with status 1 and
 leaves the database as it was, so you can run it again. Uploads into the same database take turns.
 
-Databases made by an older version work as they are. To give one the index that makes organism lookups fast, run this
-in it once: `ALTER TABLE taxon ADD INDEX taxon_name (taxon_name);`
+An upload also fails if the database skips a row or shortens a value, or if a sequence that has genes in the GFF file
+is missing from the FASTA file. Feature types that galEupy doesn't store are listed in a warning.
 
 ## Batch upload pipeline <a name="batch-upload-pipeline"></a>
 ### Automated pipeline
@@ -138,6 +145,27 @@ bash upload_genomes_pipeline.sh
 
 #### Some features of the web application (the genic region visualisation portion) will be non-functional if this naming convention is not followed. 
 
+
+## Upgrading from 1.0 <a name="upgrading"></a>
+Version 1.0 stored wrong data, so organisms loaded with it have to be loaded again:
+
+| Loaded from | What was wrong |
+|---|---|
+| GFF | Most protein sequences: exons joined in the wrong order, the last base of genes and exons missing, the reading frame of incomplete genes ignored. Exons of tRNA and rRNA, pseudogenes, and genes of bacteria whose CDS belongs directly to the gene were missing |
+| GenBank | tRNA, rRNA, repeat regions and genes with the same name as another one were missing. Pseudogenes were stored as genes with a protein |
+| both | CDS segments also stored as positions of the mRNA. GO term lists cut at 100 characters. eggNOG annotation of a gene with several transcripts all on one of them |
+
+1. Back up the database, and install this version: `git pull && pip install .`
+2. Upgrade the database once: `galEupy -db database.ini -upgrade_db`. This widens columns, adds indexes and makes the
+   views run with the rights of the user who reads them, instead of root's. It doesn't change the organisms.
+3. Remove and upload each organism, with the organism name and `strain_number` it has in the `organism` table:
+   ```bash
+   galEupy -db database.ini -org organism.ini -remove_org
+   galEupy -db database.ini -org organism.ini -upload all
+   ```
+
+The IDs of genes and proteins change. Pseudogenes now have the feature type `pseudogene`, and no protein, so
+the portal no longer lists them as genes.
 
 ## Test dataset <a name="test-dataset"></a>
 ### Download Test Files 
@@ -213,6 +241,19 @@ port is still held.
 * If the portal doesn't start, `pm2 logs <name>` shows why. A wrong password in `database.ini`
   shows up there as a database error: fix it, run the script again, or edit `.env.local` in the
   portal's folder and run `pm2 reload <name>`.
+
+## Known limitations <a name="known-limitations"></a>
+These won't be fixed here. [cgload](https://github.com/computational-genomics-lab/cgload) is the maintained tool.
+
+* Features other than genes, pseudogenes, RNAs, CDS, exons and `repeat_region` aren't stored, such as UTRs,
+  `mobile_genetic_element` and `misc_feature`.
+* The protein of a GFF file is translated from the genome. Exceptions such as selenocysteine (`transl_except`) are
+  ignored: they appear as a stop, `_`. The genetic code is the standard one unless the CDS has `transl_table`.
+* A gene whose parts are on both strands (trans-splicing), or that spans the origin of a circular genome, is stored in
+  the order of the sequence.
+* `strain_number` in the batch pipeline counts all organisms with a repeated name together, so the numbers of a species
+  may not start at 1.
+* A FASTA file without annotation can't be loaded.
 
 #### **Maintainers:** Computational Genomics Lab
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
