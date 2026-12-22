@@ -13,7 +13,12 @@ sudo apt-get install -y --no-install-recommends curl git build-essential
 # Install NVM if missing
 if [ ! -s "${NVM_DIR}/nvm.sh" ]; then
     echo "Installing NVM..."
-    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.5/install.sh | bash
+    NVM_INSTALLER=$(mktemp)
+    curl -fsSL -o "$NVM_INSTALLER" https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.5/install.sh
+    # Stops here if the installer isn't the one that was released as v0.39.5
+    echo "69da4f89f430cd5d6e591c2ccfa2e9e3ad55564ba60f651f00da85e04010c640  $NVM_INSTALLER" | sha256sum -c -
+    bash "$NVM_INSTALLER"
+    rm -f "$NVM_INSTALLER"
     # Source NVM immediately
     [ -s "${NVM_DIR}/nvm.sh" ] && \. "${NVM_DIR}/nvm.sh"
 fi
@@ -301,7 +306,7 @@ cd "$APP_DIR/public/genomes"
 # Process each .fna file
 for file in *.fna; do
     # Extract the header from the file (first header line)
-    header=$(grep '^>' "$file" | head -n 1)
+    header=$(grep -m 1 '^>' "$file" || true)
     if [ -z "$header" ]; then
         continue
     fi
@@ -323,6 +328,8 @@ for file in *.fna; do
 
     # Construct the BLAST database prefix:
     # first two characters of genus, first two characters of species, underscore, strain name, "_v1"
+    # The strain name comes from the FASTA file, so it can't be allowed to contain a path.
+    strain_name=${strain_name//\//_}
     blast_prefix="$(echo "$genus" | cut -c1-3)$(echo "$species" | cut -c1-2)_${strain_name}_v1"
     echo "Processing $file -> generating BLAST database with prefix $blast_prefix in $BLAST_DATA_DIR"
 

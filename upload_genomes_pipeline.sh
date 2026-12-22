@@ -12,7 +12,7 @@ for file in genomes/*.fna; do
     base=$(basename "$file" .fna)
 
     # Extract the header line (first line starting with ">")
-    header=$(grep '^>' "$file" | head -n 1)
+    header=$(grep -m 1 '^>' "$file")
 
     # Validate the header's existence
     if [ -z "$header" ]; then
@@ -99,6 +99,9 @@ EOF
 safe_org=${organism_name//[[:space:]]/_}
 
 logfile="${safe_org}_${strain_name}.log"
+# The names come from the FASTA file: without this, a "/" in them could write the log anywhere
+logfile=${logfile//[^A-Za-z0-9._+-]/_}
 
-    galEupy -db database.ini -org organism.ini -v d -upload All -log "$logfile"
+    galEupy -db database.ini -org organism.ini -v d -upload All -log "$logfile" ||
+        echo "Error: upload of $file failed; see $logfile."
 done
